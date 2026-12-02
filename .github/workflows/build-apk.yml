@@ -1,0 +1,94 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:        # phone se "Run workflow" button dabake chalao
+  push:
+    branches: [main]
+
+env:
+  # Apne game ke Godot version se match karo (project.godot mein config/features dekho)
+  GODOT_VERSION: "4.7"
+  GODOT_CHANNEL: "stable"
+  PRESET_NAME: "Android"
+  # Agar tumhara game kisi subfolder mein hai (jahan project.godot hai), yahan likho
+  PROJECT_PATH: "."
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK parts
+        run: |
+          # Runner image mein Android SDK pehle se hai (ANDROID_HOME set hota hai)
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --licenses >/dev/null || true
+          "$SDKM" "platform-tools" "build-tools;35.0.1" "platforms;android-35"
+
+      - name: Download Godot + export templates
+        run: |
+          V="${GODOT_VERSION}-${GODOT_CHANNEL}"
+          BASE="https://github.com/godotengine/godot/releases/download/${V}"
+          curl -fsSL -o godot.zip "${BASE}/Godot_v${V}_linux.x86_64.zip"
+          curl -fsSL -o templates.tpz "${BASE}/Godot_v${V}_export_templates.tpz"
+          unzip -q godot.zip
+          sudo mv "Godot_v${V}_linux.x86_64" /usr/local/bin/godot
+          mkdir -p ~/.local/share/godot/export_templates
+          unzip -q templates.tpz -d tpl
+          mv tpl/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}
+
+      - name: Make debug keystore
+        run: |
+          keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" \
+            -storepass android -keypass android -alias androiddebugkey \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Create export preset if repo has none
+        working-directory: ${{ env.PROJECT_PATH }}
+        run: |
+          if [ ! -f export_presets.cfg ]; then
+            cat > export_presets.cfg <<CFG
+          [preset.0]
+          name="${PRESET_NAME}"
+          platform="Android"
+          runnable=true
+          export_filter="all_resources"
+          include_filter=""
+          exclude_filter=""
+          export_path="build/game.apk"
+
+          [preset.0.options]
+          gradle_build/use_gradle_build=false
+          architectures/arm64-v8a=true
+          architectures/armeabi-v7a=false
+          architectures/x86=false
+          architectures/x86_64=false
+          version/code=1
+          version/name="1.0"
+          package/unique_name="com.example.mygame"
+          CFG
+            sed -i 's/^          //' export_presets.cfg
+          fi
+
+      - name: Import + export APK
+        working-directory: ${{ env.PROJECT_PATH }}
+        env:
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ runner.temp }}/debug.keystore
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+        run: |
+          mkdir -p build
+          godot --headless --import || true
+          godot --headless --export-debug "${PRESET_NAME}" build/game.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: game-apk
+          path: ${{ env.PROJECT_PATH }}/build/game.apk
