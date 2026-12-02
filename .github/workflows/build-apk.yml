@@ -85,10 +85,13 @@ jobs:
           GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
         run: |
           mkdir -p build
+          VER=$(grep -E '^version/name=' export_presets.cfg | head -n1 | cut -d'"' -f2)
+          VER_DASH="${VER//./-}"
+          APK_NAME="Block-Car-Racing-v${VER_DASH:-1-0}.apk"
           godot --headless --import || true
-          godot --headless --export-debug "${PRESET_NAME}" build/game.apk
+          godot --headless --export-debug "${PRESET_NAME}" "build/${APK_NAME}"
 
       - uses: actions/upload-artifact@v4
         with:
-          name: game-apk
-          path: ${{ env.PROJECT_PATH }}/build/game.apk
+          name: Block-Car-Racing-apk
+          path: ${{ env.PROJECT_PATH }}/build/Block-Car-Racing-v*.apk
