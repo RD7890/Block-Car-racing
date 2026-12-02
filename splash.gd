@@ -3,7 +3,7 @@ extends Control
 const SceneryScript = preload("res://scenery.gd")
 
 var badge_tex: Texture2D
-var ver_str := "1.1"
+var ver_str := "1.2"
 var t := 0.0
 var progress := 0.0
 var target_progress := 0.0
@@ -18,7 +18,7 @@ var load_prog := []
 func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	badge_tex = load("res://splash_boot.png")
-	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.1"))
+	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.2"))
 
 func _input(e: InputEvent) -> void:
 	if packed_main == null or finishing:

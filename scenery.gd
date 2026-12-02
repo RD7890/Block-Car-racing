@@ -51,28 +51,22 @@ var mm_head: MultiMeshInstance3D
 var road_body: StaticBody3D
 var wall_l_body: StaticBody3D
 var wall_r_body: StaticBody3D
-var tree_bodies: Array[StaticBody3D] = []
-var lamp_bodies: Array[StaticBody3D] = []
 
 var pine_s := PackedFloat32Array()
 var pine_x := PackedFloat32Array()
 var pine_sc := PackedFloat32Array()
 var pine_yaw := PackedFloat32Array()
-var pine_wz := PackedFloat32Array()
 var pine_viz_wz := PackedFloat32Array()
 
 var oak_s := PackedFloat32Array()
 var oak_x := PackedFloat32Array()
 var oak_sc := PackedFloat32Array()
 var oak_yaw := PackedFloat32Array()
-var oak_wz := PackedFloat32Array()
 var oak_viz_wz := PackedFloat32Array()
 
-var lamp_s := PackedFloat32Array()
-var lamp_side := PackedFloat32Array()
-var lamp_wz := PackedFloat32Array()
 
 var target_car: Node3D
+var _tree_aabb_z := 1e12
 
 static func ensure_noise_textures() -> Array:
 	if Engine.has_meta("_bcr_noise_macro") and Engine.has_meta("_bcr_noise_fine"):
@@ -502,11 +496,9 @@ func _build_trees() -> void:
 		var sc := rng.randf_range(0.9, 1.55)
 		pine_sc.append(sc)
 		pine_yaw.append(rng.randf() * TAU)
-		pine_wz.append(1e9)
 		pine_viz_wz.append(1e9)
 		mm_pine_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_pine_leaf.multimesh.set_instance_color(j, pine_palette[rng.randi() % pine_palette.size()])
-		tree_bodies.append(_make_tree_collider(pine_x[j], sc))
 
 	var oak_per := OAK_SLOTS / 2
 	for j in range(OAK_SLOTS):
@@ -519,11 +511,9 @@ func _build_trees() -> void:
 		var sc := rng.randf_range(0.85, 1.45)
 		oak_sc.append(sc)
 		oak_yaw.append(rng.randf() * TAU)
-		oak_wz.append(1e9)
 		oak_viz_wz.append(1e9)
 		mm_oak_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_oak_leaf.multimesh.set_instance_color(j, oak_palette[rng.randi() % oak_palette.size()])
-		tree_bodies.append(_make_tree_collider(oak_x[j], sc))
 
 func _make_soft_shadow_tex() -> GradientTexture2D:
 	var g := Gradient.new()
@@ -537,20 +527,6 @@ func _make_soft_shadow_tex() -> GradientTexture2D:
 	t.width = 64
 	t.height = 64
 	return t
-
-func _make_tree_collider(x_pos: float, sc: float) -> StaticBody3D:
-	var sb := StaticBody3D.new()
-	sb.add_to_group("tree")
-	var cs := CollisionShape3D.new()
-	var cyl := CylinderShape3D.new()
-	cyl.radius = 0.42 * sc
-	cyl.height = 4.6 * sc
-	cs.shape = cyl
-	cs.position = Vector3(0.0, 2.3 * sc, 0.0)
-	sb.add_child(cs)
-	sb.position = Vector3(x_pos, 0.0, 1e6)
-	physics_root.add_child(sb)
-	return sb
 
 func _make_trunk_mesh(with_branches: bool) -> ArrayMesh:
 	var st := SurfaceTool.new()
@@ -772,22 +748,6 @@ func _build_lamps() -> void:
 			mm_arm.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - side * 0.85, 7.75, z_loc)))
 			mm_head.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - side * 1.55, 7.66, z_loc)))
 
-			lamp_s.append(float(k) * LAMP_PITCH + offset)
-			lamp_side.append(side)
-			lamp_wz.append(1e9)
-			var sb := StaticBody3D.new()
-			sb.add_to_group("lamp")
-			var cs := CollisionShape3D.new()
-			var cyl := CylinderShape3D.new()
-			cyl.radius = 0.12
-			cyl.height = 7.8
-			cs.shape = cyl
-			cs.position = Vector3(0.0, 3.9, 0.0)
-			sb.add_child(cs)
-			sb.position = Vector3(px, 0.0, 1e6)
-			physics_root.add_child(sb)
-			lamp_bodies.append(sb)
-
 # ---------- static physics colliders for road & side walls ----------
 
 func _build_static_road_and_walls() -> void:
@@ -822,32 +782,14 @@ func _make_wall_body(nm: String, x_center: float) -> StaticBody3D:
 # ---------- frame updates ----------
 
 func update_physics(cp: Vector3) -> void:
+	# Trees and lamps stand behind the side barriers (car can never reach them), so they have
+	# no colliders any more: moving ~140 static bodies every time they wrapped caused hitches
+	# at high speed. Only the very long road + wall bodies are re-centred (rarely).
 	var cz := cp.z
 	if absf(cz - road_body.global_position.z) > 1000.0:
 		road_body.global_position.z = cz
 		wall_r_body.global_position.z = cz
 		wall_l_body.global_position.z = cz
-
-	for j in range(PINE_SLOTS):
-		var lz := BEHIND - fposmod(cz + BEHIND - pine_s[j], L_WRAP)
-		var wz := cz + lz
-		if absf(pine_wz[j] - wz) > 0.05:
-			pine_wz[j] = wz
-			tree_bodies[j].global_position.z = wz
-
-	for j in range(OAK_SLOTS):
-		var lz := BEHIND - fposmod(cz + BEHIND - oak_s[j], L_WRAP)
-		var wz := cz + lz
-		if absf(oak_wz[j] - wz) > 0.05:
-			oak_wz[j] = wz
-			tree_bodies[PINE_SLOTS + j].global_position.z = wz
-
-	for j in range(lamp_s.size()):
-		var lz := BEHIND - fposmod(cz + BEHIND - lamp_s[j], L_WRAP)
-		var wz := cz + lz
-		if absf(lamp_wz[j] - wz) > 0.05:
-			lamp_wz[j] = wz
-			lamp_bodies[j].global_position.z = wz
 
 func update(cp: Vector3) -> void:
 	var cz := cp.z
@@ -875,13 +817,17 @@ func update(cp: Vector3) -> void:
 	mm_head.global_position.z = snap_lamp
 
 	# Update tree MultiMesh instances ONLY for the 0-2 trees that wrapped this frame!
-	var tree_aabb := AABB(Vector3(-70.0, -2.0, cz - AHEAD - 30.0), Vector3(140.0, 35.0, AHEAD + BEHIND + 60.0))
-	mm_pine_trunk.multimesh.custom_aabb = tree_aabb
-	mm_pine_leaf.multimesh.custom_aabb = tree_aabb
-	mm_pine_shadow.multimesh.custom_aabb = tree_aabb
-	mm_oak_trunk.multimesh.custom_aabb = tree_aabb
-	mm_oak_leaf.multimesh.custom_aabb = tree_aabb
-	mm_oak_shadow.multimesh.custom_aabb = tree_aabb
+	# Culling box only needs to follow the car in coarse steps (not every frame).
+	var aabb_z := floorf(cz / 32.0) * 32.0
+	if aabb_z != _tree_aabb_z:
+		_tree_aabb_z = aabb_z
+		var tree_aabb := AABB(Vector3(-70.0, -2.0, aabb_z - AHEAD - 70.0), Vector3(140.0, 35.0, AHEAD + BEHIND + 170.0))
+		mm_pine_trunk.multimesh.custom_aabb = tree_aabb
+		mm_pine_leaf.multimesh.custom_aabb = tree_aabb
+		mm_pine_shadow.multimesh.custom_aabb = tree_aabb
+		mm_oak_trunk.multimesh.custom_aabb = tree_aabb
+		mm_oak_leaf.multimesh.custom_aabb = tree_aabb
+		mm_oak_shadow.multimesh.custom_aabb = tree_aabb
 
 	for j in range(PINE_SLOTS):
 		var lz := BEHIND - fposmod(cz + BEHIND - pine_s[j], L_WRAP)

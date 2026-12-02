@@ -25,6 +25,9 @@ var steer_axis := 0.0
 var _last_size := Vector2(-1.0, -1.0)
 var vignette: GradientTexture2D
 var sb := StyleBoxFlat.new()
+var fps := 0
+var _fps_frames := 0
+var _fps_t0 := 0
 
 func _ready() -> void:
     mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -67,6 +70,7 @@ func _layout() -> void:
     wheel_r = u * 1.05
     wheel_center = Vector2(m + wheel_r + 6.0, s.y - m - wheel_r)
     gauge_r = u * 0.8
+    rects["fps"] = Rect2((s.x - bw * 0.9) * 0.5, m, bw * 0.9, bh * 0.8)
     gauge_c = Vector2(m + gauge_r, m + gauge_r)
 
 func _toggle_steer() -> void:
@@ -133,6 +137,15 @@ func _begin_touch(idx: int, pos: Vector2) -> void:
 
 func _process(dt: float) -> void:
     _layout()
+    # real FPS: frames actually rendered, measured over ~0.5 s of wall-clock time
+    _fps_frames += 1
+    var now: int = Time.get_ticks_usec()
+    if _fps_t0 == 0:
+        _fps_t0 = now
+    elif now - _fps_t0 >= 500000:
+        fps = roundi(float(_fps_frames) * 1000000.0 / float(now - _fps_t0))
+        _fps_frames = 0
+        _fps_t0 = now
     for k in pressed.keys():
         pressed[k] = false
     for idx in touches.keys():
@@ -206,6 +219,15 @@ func _draw_wheel() -> void:
     draw_circle(Vector2.ZERO, r * 0.2, Color(1, 1, 1, 0.3))
     draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
+func _draw_fps() -> void:
+    var r: Rect2 = rects["fps"]
+    var col := Color(0.45, 1.0, 0.55) if fps >= 55 else (Color(1.0, 0.85, 0.3) if fps >= 30 else Color(1.0, 0.4, 0.35))
+    sb.bg_color = Color(0.05, 0.04, 0.08, 0.5)
+    sb.border_color = Color(1, 1, 1, 0.35)
+    draw_style_box(sb, r)
+    var fs := 22
+    draw_string(ThemeDB.fallback_font, Vector2(r.position.x, r.get_center().y + fs * 0.36), "FPS " + str(fps), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, fs, col)
+
 func _draw() -> void:
     _layout()
     var s := get_viewport_rect().size
@@ -216,6 +238,7 @@ func _draw() -> void:
     _pill(rects["steer"], "STEER: " + ("WHEEL" if steer_mode == 1 else "BUTTONS"), false, 20)
     _pill(rects["flip"], "FLIP CAR", false, 20)
     _pill(rects["reset"], "RESET", false, 20)
+    _draw_fps()
 
     if steer_mode == 1:
         _draw_wheel()

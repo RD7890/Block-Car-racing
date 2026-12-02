@@ -26,6 +26,7 @@ var free_base := 0.0
 var orbit_yaw := 0.0
 var orbit_pitch := 0.0
 var idle := 10.0
+var cam_spd := 0.0
 
 func _ready() -> void:
 	process_priority = 100  # run after car & physics so camera never lags
@@ -40,6 +41,10 @@ func _ready() -> void:
 	scenery.target_car = car
 	scenery.update(Vector3.ZERO)
 	cam = Camera3D.new()
+	# Camera is driven from _process using the car's already-interpolated transform.
+	# If the engine interpolated it again (physics_interpolation on), it would be smoothed
+	# twice and visibly swing back and forth, worst at high speed.
+	cam.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	cam.far = 2500.0
 	cam.near = 0.1
 	cam.fov = 68.0
@@ -112,7 +117,7 @@ func _next_mode() -> void:
 func _process(dt: float) -> void:
 	var car_xf: Transform3D = car.get_global_transform_interpolated()
 	var cp: Vector3 = car_xf.origin
-	var cyaw: float = car_xf.basis.get_euler().y
+	var cyaw: float = atan2(car_xf.basis.z.x, car_xf.basis.z.z)
 	scenery.update(cp)
 	hud.cam_name = MODES[mode]["name"]
 
@@ -123,7 +128,8 @@ func _process(dt: float) -> void:
 	cam_yaw = lerp_angle(cam_yaw, cyaw, 1.0 - exp(-4.0 * dt))
 
 	var m: Dictionary = MODES[mode]
-	var spd: float = clampf(absf(car.speed) / car.max_speed, 0.0, 1.0)
+	cam_spd = lerpf(cam_spd, clampf(absf(car.speed) / car.max_speed, 0.0, 1.0), 1.0 - exp(-5.0 * dt))
+	var spd: float = cam_spd
 	var fov_t: float = float(m["fov"]) + 14.0 * spd
 	var shake := Vector3.ZERO
 	if car.impact > 0.01:
