@@ -367,8 +367,9 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 
 	# Chamfered Z end-caps (stepped slightly inward along profile for light-catching joints)
 	for end_sgn in [-1.0, 1.0]:
-		var z_outer := end_sgn * hz
-		var z_cap := end_sgn * hz_bevel
+		var sgn: float = end_sgn
+		var z_outer: float = sgn * hz
+		var z_cap: float = sgn * hz_bevel
 		var cap_center := Vector3(center.x, center.y, z_cap)
 		for i in range(n_pts - 1):
 			var p0 := profile[i]
@@ -379,9 +380,9 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 			var b := Vector3(p1.x, p1.y, z_outer)
 			var c := Vector3(ip1.x, ip1.y, z_cap)
 			var d := Vector3(ip0.x, ip0.y, z_cap)
-			var bevel_hint := (((a + b) * 0.5 - Vector3(center.x, center.y, z_outer)).normalized() + Vector3(0, 0, end_sgn)).normalized()
+			var bevel_hint := (((a + b) * 0.5 - Vector3(center.x, center.y, z_outer)).normalized() + Vector3(0, 0, sgn)).normalized()
 			_add_quad(st, a, b, c, d, bevel_hint)
-			_add_tri(st, d, c, cap_center, Vector3(0, 0, end_sgn))
+			_add_tri(st, d, c, cap_center, Vector3(0, 0, sgn))
 
 	return st.commit()
 
