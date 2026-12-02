@@ -23,7 +23,7 @@ float noise(vec2 p) {
 float fbm(vec2 p) {
     float v = 0.0;
     float a = 0.5;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         v += a * noise(p);
         p = p * 2.02 + vec2(3.1, 1.7);
         a *= 0.5;
@@ -44,8 +44,8 @@ void sky() {
         col = mix(horizon_color, ground_color, smoothstep(0.0, 0.3, -h));
     }
     float sd = max(dot(d, sd3), 0.0);
-    col += vec3(1.0, 0.8, 0.5) * pow(sd, 8.0) * 0.35;
-    col += vec3(1.0, 0.9, 0.7) * pow(sd, 400.0) * 3.0;
+    col += vec3(1.0, 0.82, 0.52) * pow(sd, 8.0) * 0.38;
+    col += vec3(1.0, 0.92, 0.75) * pow(sd, 320.0) * 2.2;
 
     if (!AT_CUBEMAP_PASS && h > 0.0) {
         vec2 uv = d.xz / (h + 0.12) * 0.9;

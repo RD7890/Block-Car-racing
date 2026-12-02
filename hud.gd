@@ -22,6 +22,7 @@ var wheel_angle := 0.0
 var wheel_last := 0.0
 var wheel_held := -1
 var steer_axis := 0.0
+var _last_size := Vector2(-1.0, -1.0)
 var vignette: GradientTexture2D
 var sb := StyleBoxFlat.new()
 
@@ -47,6 +48,9 @@ func _ready() -> void:
 
 func _layout() -> void:
     var s := get_viewport_rect().size
+    if s == _last_size:
+        return
+    _last_size = s
     u = clampf(s.y * 0.2, 90.0, 170.0)
     var m := u * 0.25
     var bw := u * 1.3

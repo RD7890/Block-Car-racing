@@ -10,12 +10,15 @@ const L_WRAP := 520.0
 const L_EYE := 540.0
 
 const BARRIER_PITCH := 4.0
+const BARRIER_SNAP := 8.0    # preserves both 4m barrier joints and 8m reflectors
 const BARRIER_SLOTS := 130   # 130 * 4.0 = 520.0m per side
-const REFLECTOR_SLOTS := 65  # every 8.0m per side
+const REFLECTOR_SLOTS := 65  # 65 * 8.0 = 520.0m per side
+const EYE_PITCH := 9.0
 const EYE_SLOTS := 60        # 60 * 9.0 = 540.0m
 const PINE_SLOTS := 60
 const OAK_SLOTS := 60
-const LAMP_SLOTS := 20
+const LAMP_PITCH := 52.0
+const LAMP_PAIR_SLOTS := 10  # 10 * 52.0 = 520.0m
 
 var visual_root: Node3D
 var physics_root: Node3D
@@ -29,10 +32,6 @@ var verge_r: MeshInstance3D
 
 var mm_barrier_r: MultiMeshInstance3D
 var mm_barrier_l: MultiMeshInstance3D
-var mm_post_r: MultiMeshInstance3D
-var mm_post_l: MultiMeshInstance3D
-var mm_rail_r: MultiMeshInstance3D
-var mm_rail_l: MultiMeshInstance3D
 var mm_bref_r: MultiMeshInstance3D
 var mm_bref_l: MultiMeshInstance3D
 var mm_eye_lane: MultiMeshInstance3D
@@ -40,8 +39,11 @@ var mm_eye_edge: MultiMeshInstance3D
 
 var mm_pine_trunk: MultiMeshInstance3D
 var mm_pine_leaf: MultiMeshInstance3D
+var mm_pine_shadow: MultiMeshInstance3D
 var mm_oak_trunk: MultiMeshInstance3D
 var mm_oak_leaf: MultiMeshInstance3D
+var mm_oak_shadow: MultiMeshInstance3D
+
 var mm_pole: MultiMeshInstance3D
 var mm_arm: MultiMeshInstance3D
 var mm_head: MultiMeshInstance3D
@@ -57,18 +59,48 @@ var pine_x := PackedFloat32Array()
 var pine_sc := PackedFloat32Array()
 var pine_yaw := PackedFloat32Array()
 var pine_wz := PackedFloat32Array()
+var pine_viz_wz := PackedFloat32Array()
 
 var oak_s := PackedFloat32Array()
 var oak_x := PackedFloat32Array()
 var oak_sc := PackedFloat32Array()
 var oak_yaw := PackedFloat32Array()
 var oak_wz := PackedFloat32Array()
+var oak_viz_wz := PackedFloat32Array()
 
 var lamp_s := PackedFloat32Array()
 var lamp_side := PackedFloat32Array()
 var lamp_wz := PackedFloat32Array()
 
 var target_car: Node3D
+
+static func ensure_noise_textures() -> Array:
+	if Engine.has_meta("_bcr_noise_macro") and Engine.has_meta("_bcr_noise_fine"):
+		return [Engine.get_meta("_bcr_noise_macro"), Engine.get_meta("_bcr_noise_fine")]
+
+	var fnl_macro := FastNoiseLite.new()
+	fnl_macro.seed = 4107
+	fnl_macro.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+	fnl_macro.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fnl_macro.fractal_octaves = 3
+	fnl_macro.frequency = 0.035
+	var img_macro := fnl_macro.get_seamless_image(256, 256)
+	img_macro.generate_mipmaps()
+	var tex_macro := ImageTexture.create_from_image(img_macro)
+
+	var fnl_fine := FastNoiseLite.new()
+	fnl_fine.seed = 9012
+	fnl_fine.noise_type = FastNoiseLite.TYPE_VALUE
+	fnl_fine.fractal_type = FastNoiseLite.FRACTAL_FBM
+	fnl_fine.fractal_octaves = 2
+	fnl_fine.frequency = 0.16
+	var img_fine := fnl_fine.get_seamless_image(256, 256)
+	img_fine.generate_mipmaps()
+	var tex_fine := ImageTexture.create_from_image(img_fine)
+
+	Engine.set_meta("_bcr_noise_macro", tex_macro)
+	Engine.set_meta("_bcr_noise_fine", tex_fine)
+	return [tex_macro, tex_fine]
 
 func _ready() -> void:
 	process_physics_priority = 0
@@ -87,6 +119,7 @@ func _ready() -> void:
 	_build_lamps()
 	_build_static_road_and_walls()
 	update_physics(Vector3.ZERO)
+	update(Vector3.ZERO)
 
 func _physics_process(_dt: float) -> void:
 	if target_car != null:
@@ -116,6 +149,24 @@ func _add_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, out_hint: Vec
 	st.set_uv(uv_c)
 	st.add_vertex(c)
 
+func _add_tri_smooth(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, out_hint: Vector3, col_a: Color, col_b: Color, col_c: Color) -> void:
+	var n := (c - a).cross(b - a)
+	if n.length_squared() < 1e-10:
+		return
+	if n.dot(out_hint) < 0.0:
+		var tmp := b
+		b = c
+		c = tmp
+		var tcol := col_b
+		col_b = col_c
+		col_c = tcol
+	st.set_color(col_a)
+	st.add_vertex(a)
+	st.set_color(col_b)
+	st.add_vertex(b)
+	st.set_color(col_c)
+	st.add_vertex(c)
+
 func _add_quad(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, out_hint: Vector3, col: Color = Color.WHITE) -> void:
 	_add_tri(st, a, b, c, out_hint, col, Vector2(0, 0), Vector2(1, 0), Vector2(1, 1))
 	_add_tri(st, a, c, d, out_hint, col, Vector2(0, 0), Vector2(1, 1), Vector2(0, 1))
@@ -125,6 +176,9 @@ func _inline_shader_mat(code: String) -> ShaderMaterial:
 	sh.code = code
 	var sm := ShaderMaterial.new()
 	sm.shader = sh
+	var noises := ensure_noise_textures()
+	sm.set_shader_parameter("noise_macro", noises[0])
+	sm.set_shader_parameter("noise_fine", noises[1])
 	return sm
 
 func _multi(mesh: Mesh, count: int, mat: Material, shadow: bool, colors: bool, span: float = L_WRAP) -> MultiMeshInstance3D:
@@ -142,77 +196,68 @@ func _multi(mesh: Mesh, count: int, mat: Material, shadow: bool, colors: bool, s
 	visual_root.add_child(mi)
 	return mi
 
-# ---------- road, curbs, verges, and cat's-eye reflectors ----------
+# ---------- road, low-profile curbs, verges, and cat's-eye reflectors ----------
 
 func _build_ground_and_road() -> void:
+	var noises := ensure_noise_textures()
+
 	var grass_mesh := PlaneMesh.new()
 	grass_mesh.size = Vector2(3200.0, 3200.0)
 	var grass_mat := ShaderMaterial.new()
 	grass_mat.shader = load("res://grass.gdshader")
+	grass_mat.set_shader_parameter("noise_macro", noises[0])
+	grass_mat.set_shader_parameter("noise_fine", noises[1])
 	grass = _mesh_node(grass_mesh, grass_mat, false)
 
 	var road_mesh := PlaneMesh.new()
 	road_mesh.size = Vector2(ROAD_HALF * 2.0 + 0.04, 1000.0)
 	var road_mat := ShaderMaterial.new()
 	road_mat.shader = load("res://road.gdshader")
+	road_mat.set_shader_parameter("noise_macro", noises[0])
+	road_mat.set_shader_parameter("noise_fine", noises[1])
 	road = _mesh_node(road_mesh, road_mat, false)
 
 	var curb_mat := _inline_shader_mat("""
 shader_type spatial;
+uniform sampler2D noise_macro : filter_linear_mipmap, repeat_enable;
+uniform sampler2D noise_fine : filter_linear_mipmap, repeat_enable;
 varying vec3 wpos;
-varying vec3 wnrm;
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float noise(vec2 p) {
-    vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 void vertex() {
     wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    wnrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 void fragment() {
-    float n = noise(wpos.xz * 4.5) * 0.6 + noise(wpos.xz * 14.0) * 0.4;
+    float n = texture(noise_macro, wpos.xz * 0.25).r * 0.6 + texture(noise_fine, wpos.xz * 1.2).r * 0.4;
     float stripe = smoothstep(0.47, 0.53, fract(wpos.z / 3.0));
-    vec3 red_p = vec3(0.84, 0.11, 0.10);
+    vec3 red_p = vec3(0.84, 0.12, 0.11);
     vec3 wht_p = vec3(0.94, 0.93, 0.90);
-    vec3 paint = mix(red_p, wht_p, stripe) * (0.85 + n * 0.22);
-    // Concrete gutter edge closer to asphalt
+    vec3 paint = mix(red_p, wht_p, stripe) * (0.86 + n * 0.20);
     float is_gutter = 1.0 - smoothstep(5.60, 5.66, abs(wpos.x));
-    vec3 concrete = mix(vec3(0.36, 0.35, 0.34), vec3(0.55, 0.53, 0.50), n);
+    vec3 concrete = mix(vec3(0.38, 0.37, 0.36), vec3(0.54, 0.52, 0.50), n);
     vec3 col = mix(paint, concrete, is_gutter);
-    // Rumble notch shading every 0.3m along kerb
-    float notch = sin(wpos.z * 20.94);
-    col *= 0.92 + 0.08 * notch * (1.0 - is_gutter);
-    // Expansion joints every 1.5m
     float jnt = 1.0 - smoothstep(0.0, 0.03, abs(fract(wpos.z / 1.5) - 0.5) * 1.5);
-    col *= mix(1.0, 0.68, jnt * 0.7);
+    col *= mix(1.0, 0.72, jnt * 0.6);
     ALBEDO = col;
-    ROUGHNESS = 0.78;
-    SPECULAR = 0.3;
+    ROUGHNESS = 0.76;
+    SPECULAR = 0.30;
 }
 """)
-	var curb_mesh_r := _make_curb_mesh(false)
-	var curb_mesh_l := _make_curb_mesh(true)
-	curb_r = _mesh_node(curb_mesh_r, curb_mat, false)
-	curb_l = _mesh_node(curb_mesh_l, curb_mat, false)
+	curb_r = _mesh_node(_make_curb_mesh(false), curb_mat, false)
+	curb_l = _mesh_node(_make_curb_mesh(true), curb_mat, false)
 
 	var verge_mat := _inline_shader_mat("""
 shader_type spatial;
+uniform sampler2D noise_macro : filter_linear_mipmap, repeat_enable;
+uniform sampler2D noise_fine : filter_linear_mipmap, repeat_enable;
 varying vec3 wpos;
-float hash(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
-float noise(vec2 p) {
-    vec2 i = floor(p); vec2 f = fract(p); f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x), mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 void vertex() { wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz; }
 void fragment() {
-    float n = noise(wpos.xz * 2.5) * 0.65 + noise(wpos.xz * 12.0) * 0.35;
-    float edge_fade = smoothstep(8.4, 7.2, abs(wpos.x));
+    float n = texture(noise_macro, wpos.xz * 0.18).r * 0.6 + texture(noise_fine, wpos.xz * 1.1).r * 0.4;
+    float edge_fade = smoothstep(8.4, 7.15, abs(wpos.x));
     vec3 gravel = mix(vec3(0.32, 0.28, 0.23), vec3(0.46, 0.41, 0.34), n);
-    vec3 grass_tint = vec3(0.26, 0.34, 0.12);
+    vec3 grass_tint = vec3(0.25, 0.34, 0.11);
     ALBEDO = mix(grass_tint, gravel, edge_fade);
     ROUGHNESS = 0.96;
-    SPECULAR = 0.1;
+    SPECULAR = 0.08;
 }
 """)
 	var verge_mesh := PlaneMesh.new()
@@ -220,38 +265,47 @@ void fragment() {
 	verge_r = _mesh_node(verge_mesh, verge_mat, false)
 	verge_l = _mesh_node(verge_mesh, verge_mat, false)
 
-	# 3D Cat's-Eye road reflectors along lane dividers and shoulders
+	# 3D Cat's-Eye reflectors populated ONCE and snapped in 9.0m intervals
 	var eye_mesh := _make_catseye_mesh()
 	var mat_lane_eye := StandardMaterial3D.new()
 	mat_lane_eye.albedo_color = Color(1.0, 0.96, 0.85)
 	mat_lane_eye.emission_enabled = true
 	mat_lane_eye.emission = Color(1.0, 0.92, 0.72)
-	mat_lane_eye.emission_energy_multiplier = 1.6
+	mat_lane_eye.emission_energy_multiplier = 1.5
 	mat_lane_eye.roughness = 0.25
 
 	var mat_edge_eye := StandardMaterial3D.new()
-	mat_edge_eye.albedo_color = Color(1.0, 0.35, 0.12)
+	mat_edge_eye.albedo_color = Color(1.0, 0.38, 0.14)
 	mat_edge_eye.emission_enabled = true
-	mat_edge_eye.emission = Color(1.0, 0.28, 0.06)
-	mat_edge_eye.emission_energy_multiplier = 1.5
+	mat_edge_eye.emission = Color(1.0, 0.30, 0.08)
+	mat_edge_eye.emission_energy_multiplier = 1.4
 	mat_edge_eye.roughness = 0.25
 
 	mm_eye_lane = _multi(eye_mesh, EYE_SLOTS * 2, mat_lane_eye, false, false, L_EYE)
 	mm_eye_edge = _multi(eye_mesh, EYE_SLOTS * 2, mat_edge_eye, false, false, L_EYE)
+
+	var basis_id := Basis.IDENTITY
+	for j in range(EYE_SLOTS):
+		var z_loc: float = BEHIND - float(j) * EYE_PITCH - 3.0  # dead center in 6m dash gaps (z = 9k + 6)
+		mm_eye_lane.multimesh.set_instance_transform(j * 2, Transform3D(basis_id, Vector3(-1.85, 0.0, z_loc)))
+		mm_eye_lane.multimesh.set_instance_transform(j * 2 + 1, Transform3D(basis_id, Vector3(1.85, 0.0, z_loc)))
+		mm_eye_edge.multimesh.set_instance_transform(j * 2, Transform3D(basis_id, Vector3(-(ROAD_HALF - 0.42), 0.0, z_loc)))
+		mm_eye_edge.multimesh.set_instance_transform(j * 2 + 1, Transform3D(basis_id, Vector3(ROAD_HALF - 0.42, 0.0, z_loc)))
 
 func _make_curb_mesh(mirror_left: bool) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var half_len := 500.0
 	var s := -1.0 if mirror_left else 1.0
+	# Low-profile 2.8cm bevelled rumble kerb so wheels never sink into tall curbs
 	var p0 := Vector2(s * ROAD_HALF, 0.002)
 	var p1 := Vector2(s * (ROAD_HALF + 0.08), 0.002)
-	var p2 := Vector2(s * (ROAD_HALF + 0.18), 0.068)
-	var p3 := Vector2(s * (CURB_OUTER + 0.02), 0.068)
+	var p2 := Vector2(s * (ROAD_HALF + 0.16), 0.028)
+	var p3 := Vector2(s * (CURB_OUTER + 0.02), 0.028)
 	var pts: Array[Vector2] = [p0, p1, p2, p3]
 	var out_dirs: Array[Vector3] = [
 		Vector3(0, 1, 0),
-		Vector3(-s * 0.45, 0.89, 0),
+		Vector3(-s * 0.31, 0.95, 0),
 		Vector3(0, 1, 0),
 	]
 	for i in range(pts.size() - 1):
@@ -265,8 +319,8 @@ func _make_curb_mesh(mirror_left: bool) -> ArrayMesh:
 func _make_catseye_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var hw := 0.07
-	var hl := 0.08
+	var hw := 0.075
+	var hl := 0.085
 	var h := 0.022
 	var b0 := Vector3(-hw, 0.0, -hl)
 	var b1 := Vector3(hw, 0.0, -hl)
@@ -292,45 +346,46 @@ func _mesh_node(mesh: Mesh, mat: Material, shadow: bool) -> MeshInstance3D:
 	visual_root.add_child(mi)
 	return mi
 
-# ---------- 3D segmented Jersey barriers + steel guardrail + reflectors ----------
+# ---------- 3D concrete Jersey barriers + reflectors (static instance buffers, snapped by 8m) ----------
 
 func _build_barriers() -> void:
+	var noises := ensure_noise_textures()
 	var barrier_mesh := _make_jersey_barrier_segment()
 	var wall_mat := ShaderMaterial.new()
 	wall_mat.shader = load("res://wall.gdshader")
-	mm_barrier_r = _multi(barrier_mesh, BARRIER_SLOTS, wall_mat, true, false)
-	mm_barrier_l = _multi(barrier_mesh, BARRIER_SLOTS, wall_mat, true, false)
+	wall_mat.set_shader_parameter("noise_macro", noises[0])
+	wall_mat.set_shader_parameter("noise_fine", noises[1])
 
-	var post_mesh := BoxMesh.new()
-	post_mesh.size = Vector3(0.08, 0.42, 0.10)
-	var rail_mesh := BoxMesh.new()
-	rail_mesh.size = Vector3(0.09, 0.08, 4.02)
-	var steel_mat := StandardMaterial3D.new()
-	steel_mat.albedo_color = Color(0.58, 0.61, 0.65)
-	steel_mat.metallic = 0.78
-	steel_mat.roughness = 0.34
-
-	mm_post_r = _multi(post_mesh, BARRIER_SLOTS, steel_mat, true, false)
-	mm_post_l = _multi(post_mesh, BARRIER_SLOTS, steel_mat, true, false)
-	mm_rail_r = _multi(rail_mesh, BARRIER_SLOTS, steel_mat, true, false)
-	mm_rail_l = _multi(rail_mesh, BARRIER_SLOTS, steel_mat, true, false)
+	mm_barrier_r = _multi(barrier_mesh, BARRIER_SLOTS, wall_mat, false, false)
+	mm_barrier_l = _multi(barrier_mesh, BARRIER_SLOTS, wall_mat, false, false)
 
 	var bref_mesh := BoxMesh.new()
-	bref_mesh.size = Vector3(0.025, 0.08, 0.22)
+	bref_mesh.size = Vector3(0.025, 0.08, 0.24)
 	var bref_mat := StandardMaterial3D.new()
-	bref_mat.albedo_color = Color(1.0, 0.65, 0.15)
+	bref_mat.albedo_color = Color(1.0, 0.68, 0.16)
 	bref_mat.emission_enabled = true
-	bref_mat.emission = Color(1.0, 0.55, 0.10)
-	bref_mat.emission_energy_multiplier = 2.0
+	bref_mat.emission = Color(1.0, 0.58, 0.10)
+	bref_mat.emission_energy_multiplier = 1.8
 	bref_mat.roughness = 0.25
 
 	mm_bref_r = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false)
 	mm_bref_l = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false)
 
+	var basis_id := Basis.IDENTITY
+	var basis_flip := Basis(Vector3.UP, PI)
+	for j in range(BARRIER_SLOTS):
+		var z_loc: float = BEHIND - float(j) * BARRIER_PITCH - BARRIER_PITCH * 0.5
+		mm_barrier_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER, 0.0, z_loc)))
+		mm_barrier_l.multimesh.set_instance_transform(j, Transform3D(basis_flip, Vector3(-WALL_INNER, 0.0, z_loc)))
+
+	for j in range(REFLECTOR_SLOTS):
+		var z_loc: float = BEHIND - float(j) * 8.0 - 2.0
+		mm_bref_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER + 0.26, 0.98, z_loc)))
+		mm_bref_l.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(-(WALL_INNER + 0.26), 0.98, z_loc)))
+
 func _make_jersey_barrier_segment() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	# Cross section in local X=[0 .. 0.86], Y=[0 .. 1.22]; inner face faces -X
 	var profile: Array[Vector2] = [
 		Vector2(0.00, 0.00),
 		Vector2(0.12, 0.22),
@@ -343,11 +398,10 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 		Vector2(0.86, 0.00),
 	]
 	var center := Vector2(0.43, 0.55)
-	var hz := 1.965  # 3.93m segment leaving 7cm crisp expansion gap every 4.0m
-	var hz_bevel := 1.985
+	var hz := 1.985  # clean tight 3cm joint every 4m (eliminates dark vertical gaps)
+	var hz_cap := 1.998
 	var n_pts := profile.size()
 
-	# Main extruded barrel faces
 	for i in range(n_pts - 1):
 		var p0 := profile[i]
 		var p1 := profile[i + 1]
@@ -365,17 +419,16 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 			out_hint
 		)
 
-	# Chamfered Z end-caps (stepped slightly inward along profile for light-catching joints)
 	for end_sgn in [-1.0, 1.0]:
 		var sgn: float = end_sgn
 		var z_outer: float = sgn * hz
-		var z_cap: float = sgn * hz_bevel
+		var z_cap: float = sgn * hz_cap
 		var cap_center := Vector3(center.x, center.y, z_cap)
 		for i in range(n_pts - 1):
 			var p0 := profile[i]
 			var p1 := profile[i + 1]
-			var ip0 := p0.lerp(center, 0.08)
-			var ip1 := p1.lerp(center, 0.08)
+			var ip0 := p0.lerp(center, 0.06)
+			var ip1 := p1.lerp(center, 0.06)
 			var a := Vector3(p0.x, p0.y, z_outer)
 			var b := Vector3(p1.x, p1.y, z_outer)
 			var c := Vector3(ip1.x, ip1.y, z_cap)
@@ -386,7 +439,7 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 
 	return st.commit()
 
-# ---------- sculpted procedural trees (Pine + Broadleaf/Autumn) ----------
+# ---------- lush smooth trees + baked ground AO shadow discs ----------
 
 func _build_trees() -> void:
 	var rng := RandomNumberGenerator.new()
@@ -398,8 +451,17 @@ func _build_trees() -> void:
 
 	var leaf_mat := StandardMaterial3D.new()
 	leaf_mat.vertex_color_use_as_albedo = true
-	leaf_mat.roughness = 0.86
+	leaf_mat.roughness = 0.88
 	leaf_mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+
+	var shadow_mat := StandardMaterial3D.new()
+	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	shadow_mat.albedo_texture = _make_soft_shadow_tex()
+	shadow_mat.albedo_color = Color(0.06, 0.08, 0.04, 0.52)
+
+	var shadow_quad := PlaneMesh.new()
+	shadow_quad.size = Vector2(4.2, 4.2)
 
 	var pine_trunk_mesh := _make_trunk_mesh(false)
 	var pine_leaf_mesh := _make_pine_canopy_mesh()
@@ -408,22 +470,25 @@ func _build_trees() -> void:
 
 	mm_pine_trunk = _multi(pine_trunk_mesh, PINE_SLOTS, trunk_mat, true, true)
 	mm_pine_leaf = _multi(pine_leaf_mesh, PINE_SLOTS, leaf_mat, true, true)
+	mm_pine_shadow = _multi(shadow_quad, PINE_SLOTS, shadow_mat, false, false)
+
 	mm_oak_trunk = _multi(oak_trunk_mesh, OAK_SLOTS, trunk_mat, true, true)
 	mm_oak_leaf = _multi(oak_leaf_mesh, OAK_SLOTS, leaf_mat, true, true)
+	mm_oak_shadow = _multi(shadow_quad, OAK_SLOTS, shadow_mat, false, false)
 
 	var pine_palette: Array[Color] = [
-		Color(0.20, 0.44, 0.22),
-		Color(0.16, 0.36, 0.20),
-		Color(0.24, 0.48, 0.20),
-		Color(0.18, 0.38, 0.26),
+		Color(0.22, 0.44, 0.22),
+		Color(0.18, 0.37, 0.20),
+		Color(0.26, 0.48, 0.21),
+		Color(0.20, 0.40, 0.26),
 	]
 	var oak_palette: Array[Color] = [
-		Color(0.24, 0.46, 0.18),
-		Color(0.36, 0.48, 0.16),
-		Color(0.76, 0.38, 0.12),
-		Color(0.86, 0.58, 0.14),
-		Color(0.66, 0.24, 0.12),
-		Color(0.28, 0.42, 0.22),
+		Color(0.26, 0.47, 0.18),
+		Color(0.36, 0.49, 0.16),
+		Color(0.72, 0.40, 0.14),
+		Color(0.80, 0.56, 0.16),
+		Color(0.62, 0.28, 0.14),
+		Color(0.30, 0.44, 0.22),
 	]
 
 	var pine_per := PINE_SLOTS / 2
@@ -438,7 +503,8 @@ func _build_trees() -> void:
 		pine_sc.append(sc)
 		pine_yaw.append(rng.randf() * TAU)
 		pine_wz.append(1e9)
-		mm_pine_trunk.multimesh.set_instance_color(j, Color(0.92, 0.88, 0.85))
+		pine_viz_wz.append(1e9)
+		mm_pine_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_pine_leaf.multimesh.set_instance_color(j, pine_palette[rng.randi() % pine_palette.size()])
 		tree_bodies.append(_make_tree_collider(pine_x[j], sc))
 
@@ -454,9 +520,23 @@ func _build_trees() -> void:
 		oak_sc.append(sc)
 		oak_yaw.append(rng.randf() * TAU)
 		oak_wz.append(1e9)
+		oak_viz_wz.append(1e9)
 		mm_oak_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_oak_leaf.multimesh.set_instance_color(j, oak_palette[rng.randi() % oak_palette.size()])
 		tree_bodies.append(_make_tree_collider(oak_x[j], sc))
+
+func _make_soft_shadow_tex() -> GradientTexture2D:
+	var g := Gradient.new()
+	g.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
+	g.colors = PackedColorArray([Color(1, 1, 1, 1.0), Color(1, 1, 1, 0.45), Color(1, 1, 1, 0.0)])
+	var t := GradientTexture2D.new()
+	t.gradient = g
+	t.fill = GradientTexture2D.FILL_RADIAL
+	t.fill_from = Vector2(0.5, 0.5)
+	t.fill_to = Vector2(1.0, 0.5)
+	t.width = 64
+	t.height = 64
+	return t
 
 func _make_tree_collider(x_pos: float, sc: float) -> StaticBody3D:
 	var sb := StaticBody3D.new()
@@ -477,11 +557,11 @@ func _make_trunk_mesh(with_branches: bool) -> ArrayMesh:
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var segs := 8
 	var rings: Array[Dictionary] = [
-		{"y": 0.0, "r": 0.52, "off": Vector2.ZERO, "flute": 0.14, "col": Color(0.20, 0.13, 0.08)},
-		{"y": 0.45, "r": 0.33, "off": Vector2(0.02, 0.01), "flute": 0.05, "col": Color(0.32, 0.21, 0.13)},
-		{"y": 1.35, "r": 0.26, "off": Vector2(0.06, -0.02), "flute": 0.02, "col": Color(0.38, 0.26, 0.16)},
-		{"y": 2.30, "r": 0.20, "off": Vector2(0.01, 0.04), "flute": 0.0, "col": Color(0.35, 0.24, 0.15)},
-		{"y": 3.10, "r": 0.12, "off": Vector2(-0.02, 0.02), "flute": 0.0, "col": Color(0.28, 0.19, 0.12)},
+		{"y": 0.0, "r": 0.50, "off": Vector2.ZERO, "flute": 0.12, "col": Color(0.22, 0.14, 0.09)},
+		{"y": 0.45, "r": 0.32, "off": Vector2(0.02, 0.01), "flute": 0.04, "col": Color(0.32, 0.21, 0.13)},
+		{"y": 1.35, "r": 0.25, "off": Vector2(0.05, -0.02), "flute": 0.02, "col": Color(0.38, 0.25, 0.15)},
+		{"y": 2.30, "r": 0.19, "off": Vector2(0.01, 0.03), "flute": 0.0, "col": Color(0.35, 0.23, 0.14)},
+		{"y": 3.10, "r": 0.11, "off": Vector2(-0.02, 0.02), "flute": 0.0, "col": Color(0.28, 0.19, 0.12)},
 	]
 
 	var ring_pts: Array = []
@@ -499,7 +579,8 @@ func _make_trunk_mesh(with_branches: bool) -> ArrayMesh:
 		ring_pts.append(pts)
 
 	for r_idx in range(rings.size() - 1):
-		var col: Color = rings[r_idx]["col"].lerp(rings[r_idx + 1]["col"], 0.5)
+		var c0: Color = rings[r_idx]["col"]
+		var c1: Color = rings[r_idx + 1]["col"]
 		var lower: Array = ring_pts[r_idx]
 		var upper: Array = ring_pts[r_idx + 1]
 		for i in range(segs):
@@ -510,17 +591,20 @@ func _make_trunk_mesh(with_branches: bool) -> ArrayMesh:
 			var d: Vector3 = upper[i]
 			var mid := (a + b + c + d) * 0.25
 			var out := Vector3(mid.x, 0.0, mid.z).normalized()
-			_add_quad(st, a, b, c, d, out, col)
+			_add_tri_smooth(st, a, b, c, out, c0, c0, c1)
+			_add_tri_smooth(st, a, c, d, out, c0, c1, c1)
 
 	if with_branches:
 		var branches: Array[Dictionary] = [
-			{"base": Vector3(0.04, 2.05, 0.0), "tip": Vector3(0.85, 2.95, 0.35), "r0": 0.13, "r1": 0.06},
-			{"base": Vector3(-0.02, 2.25, 0.02), "tip": Vector3(-0.78, 3.05, 0.45), "r0": 0.12, "r1": 0.06},
-			{"base": Vector3(0.0, 2.35, -0.02), "tip": Vector3(-0.15, 3.20, -0.82), "r0": 0.11, "r1": 0.05},
+			{"base": Vector3(0.04, 2.05, 0.0), "tip": Vector3(0.80, 2.90, 0.32), "r0": 0.12, "r1": 0.06},
+			{"base": Vector3(-0.02, 2.25, 0.02), "tip": Vector3(-0.74, 3.00, 0.42), "r0": 0.11, "r1": 0.05},
+			{"base": Vector3(0.0, 2.35, -0.02), "tip": Vector3(-0.14, 3.15, -0.78), "r0": 0.10, "r1": 0.05},
 		]
 		for br in branches:
 			_add_tapered_limb(st, br["base"], br["tip"], br["r0"], br["r1"], 6, Color(0.32, 0.21, 0.13))
 
+	st.index()
+	st.generate_normals()
 	return st.commit()
 
 func _add_tapered_limb(st: SurfaceTool, p0: Vector3, p1: Vector3, r0: float, r1: float, segs: int, col: Color) -> void:
@@ -538,20 +622,19 @@ func _add_tapered_limb(st: SurfaceTool, p0: Vector3, p1: Vector3, r0: float, r1:
 	for i in range(segs):
 		var ni := (i + 1) % segs
 		var out := ((ring0[i] + ring0[ni]) * 0.5 - p0).normalized()
-		_add_quad(st, ring0[i], ring0[ni], ring1[ni], ring1[i], out, col)
+		_add_tri_smooth(st, ring0[i], ring0[ni], ring1[ni], out, col, col, col)
+		_add_tri_smooth(st, ring0[i], ring1[ni], ring1[i], out, col, col, col)
 
 func _make_pine_canopy_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var tiers: Array[Dictionary] = [
-		{"y0": 1.65, "y1": 3.45, "r_bot": 1.78, "r_top": 0.45, "segs": 12, "rot": 0.0},
-		{"y0": 2.75, "y1": 4.45, "r_bot": 1.44, "r_top": 0.34, "segs": 12, "rot": 0.26},
-		{"y0": 3.75, "y1": 5.35, "r_bot": 1.08, "r_top": 0.22, "segs": 10, "rot": 0.52},
-		{"y0": 4.70, "y1": 6.35, "r_bot": 0.68, "r_top": 0.0,  "segs": 10, "rot": 0.15},
+		{"y0": 1.65, "y1": 3.40, "r_bot": 1.72, "r_top": 0.44, "segs": 14, "rot": 0.0, "tint": 0.85},
+		{"y0": 2.75, "y1": 4.40, "r_bot": 1.40, "r_top": 0.34, "segs": 14, "rot": 0.22, "tint": 0.92},
+		{"y0": 3.75, "y1": 5.30, "r_bot": 1.05, "r_top": 0.22, "segs": 12, "rot": 0.44, "tint": 0.97},
+		{"y0": 4.65, "y1": 6.25, "r_bot": 0.66, "r_top": 0.0,  "segs": 12, "rot": 0.12, "tint": 1.00},
 	]
-	var col_outer := Color(0.95, 0.98, 0.95)
-	var col_mid := Color(0.70, 0.78, 0.72)
-	var col_under := Color(0.42, 0.48, 0.45)
+	var col_under := Color(0.45, 0.52, 0.46)
 
 	for tier in tiers:
 		var y0: float = tier["y0"]
@@ -560,47 +643,53 @@ func _make_pine_canopy_mesh() -> ArrayMesh:
 		var rt: float = tier["r_top"]
 		var segs: int = tier["segs"]
 		var rot: float = tier["rot"]
+		var tint: float = tier["tint"]
+
+		var col_rim := Color(0.76 * tint, 0.84 * tint, 0.78 * tint)
+		var col_top := Color(0.96 * tint, 1.00 * tint, 0.94 * tint)
 
 		var bot_pts: Array[Vector3] = []
 		var top_pts: Array[Vector3] = []
 		for i in range(segs):
 			var a := rot + float(i) / float(segs) * TAU
-			var is_tip := (i % 2 == 0)
-			var scall := 1.0 if is_tip else 0.76
-			var droop := -0.14 if is_tip else 0.04
-			bot_pts.append(Vector3(cos(a) * rb * scall, y0 + droop, sin(a) * rb * scall))
+			var wave := 0.90 + 0.10 * cos(a * 7.0)
+			var droop := -0.06 * cos(a * 7.0)
+			bot_pts.append(Vector3(cos(a) * rb * wave, y0 + droop, sin(a) * rb * wave))
 			top_pts.append(Vector3(cos(a) * rt, y1, sin(a) * rt))
 
-		var bot_center := Vector3(0.0, y0 + 0.18, 0.0)
+		var bot_center := Vector3(0.0, y0 + 0.14, 0.0)
 		var apex := Vector3(0.0, y1, 0.0)
 		for i in range(segs):
 			var ni := (i + 1) % segs
 			var mid_out := Vector3((bot_pts[i].x + bot_pts[ni].x) * 0.5, 0.35, (bot_pts[i].z + bot_pts[ni].z) * 0.5).normalized()
-			var c_face := col_outer if (i % 2 == 0) else col_mid
 			if rt <= 0.01:
-				_add_tri(st, bot_pts[i], bot_pts[ni], apex, mid_out, c_face)
+				_add_tri_smooth(st, bot_pts[i], bot_pts[ni], apex, mid_out, col_rim, col_rim, col_top)
 			else:
-				_add_quad(st, bot_pts[i], bot_pts[ni], top_pts[ni], top_pts[i], mid_out, c_face)
-			_add_tri(st, bot_pts[ni], bot_pts[i], bot_center, Vector3.DOWN, col_under)
+				_add_tri_smooth(st, bot_pts[i], bot_pts[ni], top_pts[ni], mid_out, col_rim, col_rim, col_top)
+				_add_tri_smooth(st, bot_pts[i], top_pts[ni], top_pts[i], mid_out, col_rim, col_top, col_top)
+			_add_tri_smooth(st, bot_pts[ni], bot_pts[i], bot_center, Vector3.DOWN, col_under, col_under, col_under)
 
+	st.index()
+	st.generate_normals()
 	return st.commit()
 
 func _make_oak_canopy_mesh() -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var lobes: Array[Dictionary] = [
-		{"pos": Vector3(0.0, 4.15, 0.0),   "scale": Vector3(1.55, 1.35, 1.55), "seed": 1.0},
-		{"pos": Vector3(0.95, 3.25, 0.38), "scale": Vector3(1.15, 0.98, 1.15), "seed": 2.3},
-		{"pos": Vector3(-0.92, 3.35, 0.48),"scale": Vector3(1.12, 1.00, 1.12), "seed": 3.7},
-		{"pos": Vector3(-0.18, 3.45, -0.92),"scale": Vector3(1.18, 1.02, 1.12), "seed": 5.1},
-		{"pos": Vector3(0.28, 4.85, -0.15),"scale": Vector3(1.05, 0.92, 1.05), "seed": 6.4},
+		{"pos": Vector3(0.0, 4.10, 0.0),    "scale": Vector3(1.55, 1.32, 1.55), "seed": 1.0},
+		{"pos": Vector3(0.92, 3.30, 0.36),  "scale": Vector3(1.18, 1.02, 1.18), "seed": 2.3},
+		{"pos": Vector3(-0.88, 3.38, 0.45), "scale": Vector3(1.15, 1.00, 1.15), "seed": 3.7},
+		{"pos": Vector3(-0.16, 3.45, -0.88),"scale": Vector3(1.20, 1.02, 1.15), "seed": 5.1},
 	]
 	for lobe in lobes:
 		_add_foliage_lobe(st, lobe["pos"], lobe["scale"], lobe["seed"])
+	st.index()
+	st.generate_normals()
 	return st.commit()
 
 func _add_foliage_lobe(st: SurfaceTool, center: Vector3, sc: Vector3, seed_val: float) -> void:
-	# Subdivided octahedron perturbed organically for crisp stylized low-poly foliage
+	# 2-subdivision smooth geodesic octahedron (128 smooth triangles per foliage cluster)
 	var dirs: Array[Vector3] = [
 		Vector3(1, 0, 0), Vector3(-1, 0, 0),
 		Vector3(0, 1, 0), Vector3(0, -1, 0),
@@ -611,29 +700,36 @@ func _add_foliage_lobe(st: SurfaceTool, center: Vector3, sc: Vector3, seed_val: 
 		Vector3i(4, 3, 0), Vector3i(1, 3, 4), Vector3i(5, 3, 1), Vector3i(0, 3, 5),
 	]
 	for t in tris:
-		var a := dirs[t.x]
-		var b := dirs[t.y]
-		var c := dirs[t.z]
+		_subdivide_lobe(st, dirs[t.x], dirs[t.y], dirs[t.z], 2, center, sc, seed_val)
+
+func _subdivide_lobe(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, depth: int, center: Vector3, sc: Vector3, s: float) -> void:
+	if depth > 0:
 		var ab := (a + b).normalized()
 		var bc := (b + c).normalized()
 		var ca := (c + a).normalized()
-		var sub_tris := [
-			[a, ab, ca], [ab, b, bc], [ca, bc, c], [ab, bc, ca]
-		]
-		for st_tri in sub_tris:
-			var p0 := _perturb_lobe(st_tri[0] as Vector3, center, sc, seed_val)
-			var p1 := _perturb_lobe(st_tri[1] as Vector3, center, sc, seed_val)
-			var p2 := _perturb_lobe(st_tri[2] as Vector3, center, sc, seed_val)
-			var out := ((p0 + p1 + p2) / 3.0 - center).normalized()
-			var shade := clampf(0.55 + out.y * 0.42, 0.36, 1.0)
-			var col := Color(shade, shade * 1.02, shade * 0.95)
-			_add_tri(st, p0, p1, p2, out, col)
+		_subdivide_lobe(st, a, ab, ca, depth - 1, center, sc, s)
+		_subdivide_lobe(st, ab, b, bc, depth - 1, center, sc, s)
+		_subdivide_lobe(st, ca, bc, c, depth - 1, center, sc, s)
+		_subdivide_lobe(st, ab, bc, ca, depth - 1, center, sc, s)
+		return
+	var p0 := _perturb_lobe(a, center, sc, s)
+	var p1 := _perturb_lobe(b, center, sc, s)
+	var p2 := _perturb_lobe(c, center, sc, s)
+	var out := ((p0 + p1 + p2) / 3.0 - center).normalized()
+	var c0 := _lobe_color(a)
+	var c1 := _lobe_color(b)
+	var c2 := _lobe_color(c)
+	_add_tri_smooth(st, p0, p1, p2, out, c0, c1, c2)
+
+func _lobe_color(dir: Vector3) -> Color:
+	var shade := clampf(0.62 + dir.y * 0.36, 0.42, 1.0)
+	return Color(shade, shade * 1.02, shade * 0.96)
 
 func _perturb_lobe(dir: Vector3, center: Vector3, sc: Vector3, s: float) -> Vector3:
-	var bump := 1.0 + 0.14 * sin(dir.x * 4.3 + s) * cos(dir.z * 4.7 - s) + 0.09 * sin(dir.y * 5.1 + s * 2.0)
+	var bump := 1.0 + 0.09 * sin(dir.x * 3.5 + s) * cos(dir.z * 3.7 - s) + 0.06 * sin(dir.y * 4.1 + s * 1.7)
 	return center + Vector3(dir.x * sc.x, dir.y * sc.y, dir.z * sc.z) * bump
 
-# ---------- streetlamps ----------
+# ---------- streetlamps (populated ONCE, snapped every 52m) ----------
 
 func _build_lamps() -> void:
 	var pole := CylinderMesh.new()
@@ -658,31 +754,39 @@ func _build_lamps() -> void:
 	mh.albedo_color = Color(1.0, 0.85, 0.58)
 	mh.emission_enabled = true
 	mh.emission = Color(1.0, 0.72, 0.32)
-	mh.emission_energy_multiplier = 4.5
+	mh.emission_energy_multiplier = 3.5
 
-	mm_pole = _multi(pole, LAMP_SLOTS, mp, false, false)
-	mm_arm = _multi(arm, LAMP_SLOTS, mp, false, false)
-	mm_head = _multi(head, LAMP_SLOTS, mh, false, false)
+	mm_pole = _multi(pole, LAMP_PAIR_SLOTS * 2, mp, false, false)
+	mm_arm = _multi(arm, LAMP_PAIR_SLOTS * 2, mp, false, false)
+	mm_head = _multi(head, LAMP_PAIR_SLOTS * 2, mh, false, false)
 
-	var per := LAMP_SLOTS / 2
-	for j in range(LAMP_SLOTS):
-		var side := 1.0 if j % 2 == 0 else -1.0
-		var k := floori(j / 2.0)
-		lamp_s.append(float(k) * (L_WRAP / float(per)) + (0.0 if side > 0.0 else L_WRAP / float(per) * 0.5))
-		lamp_side.append(side)
-		lamp_wz.append(1e9)
-		var sb := StaticBody3D.new()
-		sb.add_to_group("lamp")
-		var cs := CollisionShape3D.new()
-		var cyl := CylinderShape3D.new()
-		cyl.radius = 0.12
-		cyl.height = 7.8
-		cs.shape = cyl
-		cs.position = Vector3(0.0, 3.9, 0.0)
-		sb.add_child(cs)
-		sb.position = Vector3(side * (WALL_OUTER + 0.25), 0.0, 1e6)
-		physics_root.add_child(sb)
-		lamp_bodies.append(sb)
+	var basis_id := Basis.IDENTITY
+	for k in range(LAMP_PAIR_SLOTS):
+		for s_idx in range(2):
+			var j := k * 2 + s_idx
+			var side := 1.0 if s_idx == 0 else -1.0
+			var offset := 0.0 if side > 0.0 else LAMP_PITCH * 0.5
+			var z_loc: float = BEHIND - float(k) * LAMP_PITCH - offset
+			var px := side * (WALL_OUTER + 0.25)
+			mm_pole.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px, 3.9, z_loc)))
+			mm_arm.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - side * 0.85, 7.75, z_loc)))
+			mm_head.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - side * 1.55, 7.66, z_loc)))
+
+			lamp_s.append(float(k) * LAMP_PITCH + offset)
+			lamp_side.append(side)
+			lamp_wz.append(1e9)
+			var sb := StaticBody3D.new()
+			sb.add_to_group("lamp")
+			var cs := CollisionShape3D.new()
+			var cyl := CylinderShape3D.new()
+			cyl.radius = 0.12
+			cyl.height = 7.8
+			cs.shape = cyl
+			cs.position = Vector3(0.0, 3.9, 0.0)
+			sb.add_child(cs)
+			sb.position = Vector3(px, 0.0, 1e6)
+			physics_root.add_child(sb)
+			lamp_bodies.append(sb)
 
 # ---------- static physics colliders for road & side walls ----------
 
@@ -715,7 +819,7 @@ func _make_wall_body(nm: String, x_center: float) -> StaticBody3D:
 	physics_root.add_child(sb)
 	return sb
 
-# ---------- frame updates (physics + visuals cleanly separated) ----------
+# ---------- frame updates ----------
 
 func update_physics(cp: Vector3) -> void:
 	var cz := cp.z
@@ -738,7 +842,7 @@ func update_physics(cp: Vector3) -> void:
 			oak_wz[j] = wz
 			tree_bodies[PINE_SLOTS + j].global_position.z = wz
 
-	for j in range(LAMP_SLOTS):
+	for j in range(lamp_s.size()):
 		var lz := BEHIND - fposmod(cz + BEHIND - lamp_s[j], L_WRAP)
 		var wz := cz + lz
 		if absf(lamp_wz[j] - wz) > 0.05:
@@ -754,55 +858,53 @@ func update(cp: Vector3) -> void:
 	verge_r.global_position = Vector3(WALL_OUTER + 0.9, -0.015, cz)
 	verge_l.global_position = Vector3(-(WALL_OUTER + 0.9), -0.015, cz)
 
-	for n in [mm_barrier_r, mm_barrier_l, mm_post_r, mm_post_l, mm_rail_r, mm_rail_l, mm_bref_r, mm_bref_l, mm_eye_lane, mm_eye_edge, mm_pine_trunk, mm_pine_leaf, mm_oak_trunk, mm_oak_leaf, mm_pole, mm_arm, mm_head]:
-		n.global_position = Vector3(0.0, 0.0, cz)
+	# Snap repeating MultiMeshes by their exact pitch -> 0 per-frame instance buffer writes!
+	var snap_barrier := floorf(cz / BARRIER_SNAP) * BARRIER_SNAP
+	mm_barrier_r.global_position.z = snap_barrier
+	mm_barrier_l.global_position.z = snap_barrier
+	mm_bref_r.global_position.z = snap_barrier
+	mm_bref_l.global_position.z = snap_barrier
 
-	var basis_id := Basis.IDENTITY
-	var basis_flip := Basis(Vector3.UP, PI)
-	for j in range(BARRIER_SLOTS):
-		var s_z := float(j) * BARRIER_PITCH + BARRIER_PITCH * 0.5
-		var lz := BEHIND - fposmod(cz + BEHIND - s_z, L_WRAP)
-		mm_barrier_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER, 0.0, lz)))
-		mm_barrier_l.multimesh.set_instance_transform(j, Transform3D(basis_flip, Vector3(-WALL_INNER, 0.0, lz)))
-		mm_post_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER + 0.50, 1.43, lz)))
-		mm_post_l.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(-(WALL_INNER + 0.50), 1.43, lz)))
-		mm_rail_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER + 0.45, 1.56, lz)))
-		mm_rail_l.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(-(WALL_INNER + 0.45), 1.56, lz)))
+	var snap_eye := floorf(cz / EYE_PITCH) * EYE_PITCH
+	mm_eye_lane.global_position.z = snap_eye
+	mm_eye_edge.global_position.z = snap_eye
 
-	for j in range(REFLECTOR_SLOTS):
-		var s_z := float(j) * 8.0 + 2.0
-		var lz := BEHIND - fposmod(cz + BEHIND - s_z, L_WRAP)
-		mm_bref_r.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(WALL_INNER + 0.255, 0.95, lz)))
-		mm_bref_l.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(-(WALL_INNER + 0.255), 0.95, lz)))
+	var snap_lamp := floorf(cz / LAMP_PITCH) * LAMP_PITCH
+	mm_pole.global_position.z = snap_lamp
+	mm_arm.global_position.z = snap_lamp
+	mm_head.global_position.z = snap_lamp
 
-	for j in range(EYE_SLOTS):
-		var s_z := float(j) * 9.0 + 6.0  # centered in gaps between 3m dashes
-		var lz := BEHIND - fposmod(cz + BEHIND - s_z, L_EYE)
-		mm_eye_lane.multimesh.set_instance_transform(j * 2, Transform3D(basis_id, Vector3(-1.85, 0.0, lz)))
-		mm_eye_lane.multimesh.set_instance_transform(j * 2 + 1, Transform3D(basis_id, Vector3(1.85, 0.0, lz)))
-		mm_eye_edge.multimesh.set_instance_transform(j * 2, Transform3D(basis_id, Vector3(-(ROAD_HALF - 0.42), 0.0, lz)))
-		mm_eye_edge.multimesh.set_instance_transform(j * 2 + 1, Transform3D(basis_id, Vector3(ROAD_HALF - 0.42, 0.0, lz)))
+	# Update tree MultiMesh instances ONLY for the 0-2 trees that wrapped this frame!
+	var tree_aabb := AABB(Vector3(-70.0, -2.0, cz - AHEAD - 30.0), Vector3(140.0, 35.0, AHEAD + BEHIND + 60.0))
+	mm_pine_trunk.multimesh.custom_aabb = tree_aabb
+	mm_pine_leaf.multimesh.custom_aabb = tree_aabb
+	mm_pine_shadow.multimesh.custom_aabb = tree_aabb
+	mm_oak_trunk.multimesh.custom_aabb = tree_aabb
+	mm_oak_leaf.multimesh.custom_aabb = tree_aabb
+	mm_oak_shadow.multimesh.custom_aabb = tree_aabb
 
 	for j in range(PINE_SLOTS):
 		var lz := BEHIND - fposmod(cz + BEHIND - pine_s[j], L_WRAP)
-		var sc: float = pine_sc[j]
-		var b := Basis(Vector3.UP, pine_yaw[j]).scaled(Vector3.ONE * sc)
-		var xf := Transform3D(b, Vector3(pine_x[j], 0.0, lz))
-		mm_pine_trunk.multimesh.set_instance_transform(j, xf)
-		mm_pine_leaf.multimesh.set_instance_transform(j, xf)
+		var wz := cz + lz
+		if absf(pine_viz_wz[j] - wz) > 0.05:
+			pine_viz_wz[j] = wz
+			var sc: float = pine_sc[j]
+			var b := Basis(Vector3.UP, pine_yaw[j]).scaled(Vector3.ONE * sc)
+			var xf := Transform3D(b, Vector3(pine_x[j], 0.0, wz))
+			mm_pine_trunk.multimesh.set_instance_transform(j, xf)
+			mm_pine_leaf.multimesh.set_instance_transform(j, xf)
+			var sb := Basis.IDENTITY.scaled(Vector3(sc, 1.0, sc))
+			mm_pine_shadow.multimesh.set_instance_transform(j, Transform3D(sb, Vector3(pine_x[j], 0.012, wz)))
 
 	for j in range(OAK_SLOTS):
 		var lz := BEHIND - fposmod(cz + BEHIND - oak_s[j], L_WRAP)
-		var sc: float = oak_sc[j]
-		var b := Basis(Vector3.UP, oak_yaw[j]).scaled(Vector3.ONE * sc)
-		var xf := Transform3D(b, Vector3(oak_x[j], 0.0, lz))
-		mm_oak_trunk.multimesh.set_instance_transform(j, xf)
-		mm_oak_leaf.multimesh.set_instance_transform(j, xf)
-
-	for j in range(LAMP_SLOTS):
-		var lz := BEHIND - fposmod(cz + BEHIND - lamp_s[j], L_WRAP)
-		var sd: float = lamp_side[j]
-		var px := sd * (WALL_OUTER + 0.25)
-		mm_pole.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px, 3.9, lz)))
-		mm_arm.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - sd * 0.85, 7.75, lz)))
-		mm_head.multimesh.set_instance_transform(j, Transform3D(basis_id, Vector3(px - sd * 1.55, 7.66, lz)))
+		var wz := cz + lz
+		if absf(oak_viz_wz[j] - wz) > 0.05:
+			oak_viz_wz[j] = wz
+			var sc: float = oak_sc[j]
+			var b := Basis(Vector3.UP, oak_yaw[j]).scaled(Vector3.ONE * sc)
+			var xf := Transform3D(b, Vector3(oak_x[j], 0.0, wz))
+			mm_oak_trunk.multimesh.set_instance_transform(j, xf)
+			mm_oak_leaf.multimesh.set_instance_transform(j, xf)
+			var sb := Basis.IDENTITY.scaled(Vector3(sc * 1.15, 1.0, sc * 1.15))
+			mm_oak_shadow.multimesh.set_instance_transform(j, Transform3D(sb, Vector3(oak_x[j], 0.012, wz)))

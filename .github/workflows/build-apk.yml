@@ -26,7 +26,6 @@ jobs:
 
       - name: Install Android SDK parts
         run: |
-          # Runner image mein Android SDK pehle se hai (ANDROID_HOME set hota hai)
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKM" --licenses >/dev/null || true
           "$SDKM" "platform-tools" "build-tools;35.0.1" "platforms;android-35"
@@ -43,12 +42,18 @@ jobs:
           unzip -q templates.tpz -d tpl
           mv tpl/templates ~/.local/share/godot/export_templates/${GODOT_VERSION}.${GODOT_CHANNEL}
 
-      - name: Make debug keystore
+      - name: Verify permanent signing keystore
         run: |
-          keytool -genkeypair -v -keystore "$RUNNER_TEMP/debug.keystore" \
-            -storepass android -keypass android -alias androiddebugkey \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
+          if [ -f signing/signing-key.jks ]; then
+            echo "Using permanent keystore: $(wc -c < signing/signing-key.jks) bytes"
+          elif [ -n "${{ secrets.SIGNING_KEYSTORE_B64 }}" ]; then
+            mkdir -p signing
+            echo "${{ secrets.SIGNING_KEYSTORE_B64 }}" | base64 -d > signing/signing-key.jks
+            echo "Restored keystore from secret: $(wc -c < signing/signing-key.jks) bytes"
+          else
+            echo "::error::Missing signing/signing-key.jks and SIGNING_KEYSTORE_B64 secret. Refusing to generate a throwaway key."
+            exit 1
+          fi
 
       - name: Create export preset if repo has none
         working-directory: ${{ env.PROJECT_PATH }}
@@ -62,7 +67,7 @@ jobs:
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="build/game.apk"
+          export_path="build/Block-Car-Racing-v1-1.apk"
 
           [preset.0.options]
           gradle_build/use_gradle_build=false
@@ -70,26 +75,29 @@ jobs:
           architectures/armeabi-v7a=false
           architectures/x86=false
           architectures/x86_64=false
-          version/code=1
-          version/name="1.0"
-          package/unique_name="com.example.mygame"
+          version/code=2
+          version/name="1.1"
+          package/unique_name="com.carracing.game"
           CFG
             sed -i 's/^          //' export_presets.cfg
           fi
 
-      - name: Import + export APK
+      - name: Import + export signed release APK
         working-directory: ${{ env.PROJECT_PATH }}
         env:
-          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ runner.temp }}/debug.keystore
-          GODOT_ANDROID_KEYSTORE_DEBUG_USER: androiddebugkey
-          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: android
+          GODOT_ANDROID_KEYSTORE_DEBUG_PATH: ${{ github.workspace }}/signing/signing-key.jks
+          GODOT_ANDROID_KEYSTORE_DEBUG_USER: blockcarracing
+          GODOT_ANDROID_KEYSTORE_DEBUG_PASSWORD: azmfTj01iP5Kg8P7GMOg
+          GODOT_ANDROID_KEYSTORE_RELEASE_PATH: ${{ github.workspace }}/signing/signing-key.jks
+          GODOT_ANDROID_KEYSTORE_RELEASE_USER: blockcarracing
+          GODOT_ANDROID_KEYSTORE_RELEASE_PASSWORD: azmfTj01iP5Kg8P7GMOg
         run: |
           mkdir -p build
           VER=$(grep -E '^version/name=' export_presets.cfg | head -n1 | cut -d'"' -f2)
           VER_DASH="${VER//./-}"
-          APK_NAME="Block-Car-Racing-v${VER_DASH:-1-0}.apk"
+          APK_NAME="Block-Car-Racing-v${VER_DASH:-1-1}.apk"
           godot --headless --import || true
-          godot --headless --export-debug "${PRESET_NAME}" "build/${APK_NAME}"
+          godot --headless --export-release "${PRESET_NAME}" "build/${APK_NAME}"
 
       - uses: actions/upload-artifact@v4
         with:

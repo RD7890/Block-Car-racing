@@ -32,7 +32,6 @@ func _ready() -> void:
 	get_tree().physics_interpolation = true
 	if not OS.has_feature("mobile"):
 		Input.emulate_touch_from_mouse = true
-	get_viewport().screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA
 	_setup_environment()
 	scenery = SceneryScript.new()
 	add_child(scenery)
@@ -60,8 +59,8 @@ func _setup_environment() -> void:
 	sun.light_color = Color(1.0, 0.78, 0.55)
 	sun.light_energy = 1.5
 	sun.shadow_enabled = true
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS
-	sun.directional_shadow_max_distance = 80.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_max_distance = 65.0
 	add_child(sun)
 
 	var fill := DirectionalLight3D.new()
@@ -85,10 +84,7 @@ func _setup_environment() -> void:
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
 	env.tonemap_white = 6.0
-	env.glow_enabled = true
-	env.glow_intensity = 0.8
-	env.glow_bloom = 0.1
-	env.glow_hdr_threshold = 1.0
+	env.glow_enabled = false
 	env.fog_enabled = true
 	env.fog_light_color = Color(0.98, 0.66, 0.46)
 	env.fog_density = 0.0016

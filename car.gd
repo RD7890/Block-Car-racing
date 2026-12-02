@@ -62,8 +62,8 @@ func _ready() -> void:
 	flip_node.add_child(model_root)
 	_load_model()
 	_make_lights()
-	for x in [-0.85, 0.85]:
-		var p := _make_smoke(Vector3(x, 0.25, target_length * 0.38))
+	for x in [-0.75, 0.75]:
+		var p := _make_smoke(Vector3(x, 0.18, target_length * 0.34))
 		add_child(p)
 		smoke.append(p)
 	sparks = _make_sparks()
@@ -257,19 +257,19 @@ func _make_smoke(pos: Vector3) -> CPUParticles3D:
 	var p := CPUParticles3D.new()
 	p.position = pos
 	p.emitting = false
-	p.amount = 36
-	p.lifetime = 1.6
+	p.amount = 18
+	p.lifetime = 0.85
 	p.local_coords = false
-	p.direction = Vector3.UP
-	p.spread = 30.0
-	p.initial_velocity_min = 0.4
-	p.initial_velocity_max = 1.4
-	p.gravity = Vector3(0, 0.35, 0)
-	p.scale_amount_min = 0.9
-	p.scale_amount_max = 1.5
+	p.direction = Vector3(0.0, 0.7, 0.7).normalized()
+	p.spread = 22.0
+	p.initial_velocity_min = 0.3
+	p.initial_velocity_max = 1.0
+	p.gravity = Vector3(0, 0.25, 0)
+	p.scale_amount_min = 0.32
+	p.scale_amount_max = 0.62
 	var curve := Curve.new()
 	curve.add_point(Vector2(0.0, 0.35))
-	curve.add_point(Vector2(1.0, 1.9))
+	curve.add_point(Vector2(1.0, 1.15))
 	p.scale_amount_curve = curve
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var q := QuadMesh.new()
@@ -284,8 +284,8 @@ func _make_smoke(pos: Vector3) -> CPUParticles3D:
 	q.material = m
 	p.mesh = q
 	var g := Gradient.new()
-	g.set_color(0, Color(0.86, 0.82, 0.78, 0.55))
-	g.set_color(1, Color(0.86, 0.82, 0.78, 0.0))
+	g.set_color(0, Color(0.84, 0.80, 0.76, 0.30))
+	g.set_color(1, Color(0.84, 0.80, 0.76, 0.0))
 	p.color_ramp = g
 	return p
 
@@ -294,16 +294,16 @@ func _make_sparks() -> CPUParticles3D:
 	p.top_level = true
 	p.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
 	p.emitting = false
-	p.amount = 24
-	p.lifetime = 0.45
+	p.amount = 16
+	p.lifetime = 0.32
 	p.local_coords = false
 	p.direction = Vector3.UP
-	p.spread = 70.0
-	p.initial_velocity_min = 3.0
-	p.initial_velocity_max = 8.0
-	p.gravity = Vector3(0, -9.8, 0)
-	p.scale_amount_min = 0.10
-	p.scale_amount_max = 0.22
+	p.spread = 65.0
+	p.initial_velocity_min = 3.5
+	p.initial_velocity_max = 8.5
+	p.gravity = Vector3(0, -11.0, 0)
+	p.scale_amount_min = 0.05
+	p.scale_amount_max = 0.12
 	p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var q := QuadMesh.new()
 	q.size = Vector2.ONE
@@ -314,7 +314,7 @@ func _make_sparks() -> CPUParticles3D:
 	m.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
 	m.billboard_keep_scale = true
 	m.albedo_texture = _soft()
-	m.albedo_color = Color(1.0, 0.65, 0.25)
+	m.albedo_color = Color(1.0, 0.62, 0.18)
 	q.material = m
 	p.mesh = q
 	return p
@@ -392,7 +392,7 @@ func _physics_process(dt: float) -> void:
 			n_xz = n_xz.normalized()
 		var into := -pre_vel.dot(n_xz)
 		if into > 0.0:
-			impact = maxf(impact, clampf(into / 12.0, 0.12, 1.0))
+			impact = maxf(impact, clampf(into / 16.0, 0.08, 0.75))
 		if obj != null and obj.is_in_group("wall"):
 			vel *= maxf(0.0, 1.0 - 1.5 * dt)
 			var target_yaw := 0.0 if cos(yaw) > 0.0 else PI
@@ -432,7 +432,7 @@ func _physics_process(dt: float) -> void:
 	# smoke & sparks
 	var new_basis := Basis(Vector3.UP, yaw)
 	var v_lat := vel.dot(new_basis.x)
-	var smoking := (absf(v_lat) > 3.5 and absf(speed) > 6.0) or (in_brake > 0.1 and speed > 20.0) or (in_throttle > 0.1 and speed > 0.5 and speed < 16.0)
+	var smoking := (absf(v_lat) > 5.0 and absf(speed) > 10.0) or (in_brake > 0.1 and speed > 22.0) or (in_throttle > 0.1 and speed > 1.0 and speed < 10.0)
 	for p in smoke:
 		p.emitting = smoking
 	if scraping:

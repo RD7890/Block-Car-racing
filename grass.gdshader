@@ -1,20 +1,9 @@
 shader_type spatial;
 
+uniform sampler2D noise_macro : filter_linear_mipmap, repeat_enable;
+uniform sampler2D noise_fine : filter_linear_mipmap, repeat_enable;
+
 varying vec3 wpos;
-
-float hash(vec2 p) {
-    p = fract(p * vec2(123.34, 456.21));
-    p += dot(p, p + 45.32);
-    return fract(p.x * p.y);
-}
-
-float noise(vec2 p) {
-    vec2 i = floor(p);
-    vec2 f = fract(p);
-    f = f * f * (3.0 - 2.0 * f);
-    return mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
-               mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
-}
 
 void vertex() {
     wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
@@ -22,18 +11,19 @@ void vertex() {
 
 void fragment() {
     vec2 p = wpos.xz;
-    float fw = length(fwidth(p));
-    float fade = clamp(1.0 - fw / 0.8, 0.0, 1.0);
-    float n1 = noise(p * 0.05) * 0.6 + noise(p * 0.2) * 0.4;
-    float n2 = noise(p * 0.45);
-    float n3 = hash(floor(p * 9.0)) * fade;
-    vec3 a = vec3(0.20, 0.30, 0.10);
-    vec3 b = vec3(0.38, 0.43, 0.14);
-    vec3 c = vec3(0.58, 0.42, 0.20);
-    vec3 col = mix(a, b, n1);
-    col = mix(col, c, smoothstep(0.55, 0.85, n2) * 0.35);
-    col *= 0.92 + (n3 - 0.5) * 0.2;
+    float n1 = texture(noise_macro, p * 0.012).r;
+    float n2 = texture(noise_macro, p * 0.048 + vec2(0.25, 0.71)).r;
+    float n3 = texture(noise_fine, p * 0.24).r;
+
+    vec3 a = vec3(0.18, 0.29, 0.09);
+    vec3 b = vec3(0.36, 0.42, 0.13);
+    vec3 c = vec3(0.52, 0.39, 0.18);
+
+    vec3 col = mix(a, b, n1 * 0.65 + n2 * 0.35);
+    col = mix(col, c, smoothstep(0.56, 0.84, n2) * 0.35);
+    col *= 0.90 + n3 * 0.20;
+
     ALBEDO = col;
     ROUGHNESS = 1.0;
-    SPECULAR = 0.1;
+    SPECULAR = 0.08;
 }

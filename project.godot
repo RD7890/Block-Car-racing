@@ -3,11 +3,16 @@ config_version=5
 
 [application]
 
-config/name="Car-Racing"
-config/version="1.0"
-run/main_scene="res://main.tscn"
+config/name="Block Car Racing"
+config/version="1.1"
+run/main_scene="res://splash.tscn"
 config/features=PackedStringArray("4.7", "Mobile")
-config/icon="res://icon.svg"
+config/icon="res://icon.png"
+boot_splash/bg_color=Color(0.055, 0.04, 0.095, 1)
+boot_splash/show_image=true
+boot_splash/image="res://splash_boot.png"
+boot_splash/fullsize=false
+boot_splash/use_filter=true
 
 [display]
 
@@ -27,5 +32,5 @@ window/handheld/orientation=0
 rendering_device/driver.windows="d3d12"
 renderer/rendering_method="mobile"
 textures/vram_compression/import_etc2_astc=true
-lights_and_shadows/directional_shadow/size=2048
-lights_and_shadows/directional_shadow/soft_shadow_filter_quality=2
+lights_and_shadows/directional_shadow/size=1024
+lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
