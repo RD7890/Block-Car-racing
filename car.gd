@@ -264,8 +264,11 @@ func _make_blob() -> MeshInstance3D:
 func set_quality(level: int) -> void:
 	for l in head_lights:
 		(l as SpotLight3D).visible = level >= 2
+	# contact shadow under the car: strong on LOW (replaces real shadows), a soft extra
+	# "ambient occlusion" on higher tiers so the car sits on the road instead of floating
 	if blob != null:
-		blob.visible = level == 0
+		var bm := blob.material_override as StandardMaterial3D
+		bm.albedo_color = Color(0.0, 0.0, 0.0, 0.85 if level == 0 else 0.45)
 	for p in smoke:
 		(p as CPUParticles3D).amount = 10 if level == 0 else 18
 

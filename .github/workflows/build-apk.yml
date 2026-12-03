@@ -67,7 +67,7 @@ jobs:
           export_filter="all_resources"
           include_filter=""
           exclude_filter=""
-          export_path="build/Block-Car-Racing-v1-4.apk"
+          export_path="build/Block-Car-Racing-v1-5.apk"
 
           [preset.0.options]
           gradle_build/use_gradle_build=false
@@ -75,8 +75,8 @@ jobs:
           architectures/armeabi-v7a=false
           architectures/x86=false
           architectures/x86_64=false
-          version/code=5
-          version/name="1.4"
+          version/code=6
+          version/name="1.5"
           package/unique_name="com.carracing.game"
           CFG
             sed -i 's/^          //' export_presets.cfg
@@ -95,7 +95,7 @@ jobs:
           mkdir -p build
           VER=$(grep -E '^version/name=' export_presets.cfg | head -n1 | cut -d'"' -f2)
           VER_DASH="${VER//./-}"
-          APK_NAME="Block-Car-Racing-v${VER_DASH:-1-4}.apk"
+          APK_NAME="Block-Car-Racing-v${VER_DASH:-1-5}.apk"
           godot --headless --import || true
           godot --headless --export-release "${PRESET_NAME}" "build/${APK_NAME}"
 

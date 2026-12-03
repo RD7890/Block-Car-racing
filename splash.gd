@@ -18,7 +18,7 @@ const TIPS := [
 
 var badge_tex: Texture2D
 var bg_tex: GradientTexture2D
-var ver_str := "1.4"
+var ver_str := "1.5"
 var t := 0.0
 var shown := 0.0
 var target := 0.0
@@ -33,7 +33,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	badge_tex = load("res://splash_boot.png") as Texture2D
-	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.4"))
+	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.5"))
 	var g := Gradient.new()
 	g.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
 	g.colors = PackedColorArray([BG_TOP, BG_MID, BG_BOT])

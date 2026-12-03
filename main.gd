@@ -6,11 +6,12 @@ const SceneryScript = preload("res://scenery.gd")
 const LoaderScript = preload("res://splash.gd")
 
 const CFG_PATH := "user://graphics.cfg"
-const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH"]
-const PHYS_TICKS := [40, 50, 60]
-const RES_START := [0.65, 0.85, 1.0]
-const RES_MIN := [0.45, 0.60, 0.75]
-const RES_CAP := [0.85, 1.0, 1.0]
+const QUALITY_NAMES := ["LOW", "MEDIUM", "HIGH", "ULTRA"]
+const PHYS_TICKS := [40, 50, 60, 60]
+const RES_START := [0.65, 0.85, 1.0, 1.0]
+const RES_MIN := [0.45, 0.60, 0.75, 0.75]
+const RES_CAP := [0.85, 1.0, 1.0, 1.0]
+const SHADOW_DIST := [38.0, 38.0, 65.0, 110.0]
 const WARMUP_FRAMES := 24
 
 const MODES := [
@@ -185,7 +186,7 @@ func _save_cfg() -> void:
 
 func _detect_quality() -> int:
 	if not OS.has_feature("mobile"):
-		return 2
+		return 3
 	var gpu := RenderingServer.get_video_adapter_name().to_lower()
 	for k in ["mali-g31", "mali-g51", "mali-g52", "mali-g71", "mali-g72", "mali-t", "powervr", "adreno (tm) 5", "adreno (tm) 60", "adreno (tm) 61", "adreno 5", "adreno 60", "adreno 61"]:
 		if k in gpu:
@@ -194,19 +195,43 @@ func _detect_quality() -> int:
 
 func _initial_quality() -> int:
 	if user_quality >= 0:
-		return clampi(user_quality, 0, 2)
+		return clampi(user_quality, 0, 3)
 	if _saved_q >= 0:
-		return clampi(_saved_q, 0, 2)
+		return clampi(_saved_q, 0, 3)
 	return _detect_quality()
 
 func _apply_quality(q: int, restore_scale: float = -1.0) -> void:
-	quality = clampi(q, 0, 2)
+	quality = clampi(q, 0, 3)
+	var ultra := quality >= 3
 	sun.shadow_enabled = quality >= 1
-	sun.directional_shadow_max_distance = 65.0 if quality == 2 else 38.0
+	sun.directional_shadow_max_distance = float(SHADOW_DIST[quality])
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if ultra else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
+	sun.directional_shadow_blend_splits = ultra
+	# ULTRA = soft realistic shadows: sharp near the caster, blurrier far from it (like a real sun)
+	sun.light_angular_distance = 1.5 if ultra else 0.0
+	sun.shadow_blur = 1.5 if ultra else 1.0
+	sun.shadow_bias = 0.05 if ultra else 0.1
+	sun.shadow_normal_bias = 1.2 if ultra else 2.0
+	RenderingServer.directional_shadow_atlas_set_size(2048 if ultra else 1024, true)
+	var sq := RenderingServer.SHADOW_QUALITY_SOFT_VERY_LOW
+	if quality == 2:
+		sq = RenderingServer.SHADOW_QUALITY_SOFT_LOW
+	elif ultra:
+		sq = RenderingServer.SHADOW_QUALITY_SOFT_HIGH
+	RenderingServer.directional_soft_shadow_filter_set_quality(sq)
 	fill.visible = quality >= 1
 	env.adjustment_enabled = quality >= 1
-	env.glow_enabled = quality == 2
-	env.ambient_light_energy = 1.15 if quality == 0 else 0.9
+	env.glow_enabled = quality >= 2
+	env.glow_intensity = 0.6 if ultra else 0.35
+	# HIGH and ULTRA light the world from the sky itself (blue from above, warm from the horizon,
+	# warm bounce from the ground) instead of one flat ambient colour
+	if quality >= 2:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
+		env.ambient_light_sky_contribution = 1.0
+		env.ambient_light_energy = 1.0
+	else:
+		env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+		env.ambient_light_energy = 1.15 if quality == 0 else 0.9
 	Engine.physics_ticks_per_second = int(PHYS_TICKS[quality])
 	res_min = float(RES_MIN[quality])
 	res_cap = float(RES_CAP[quality])
@@ -232,9 +257,9 @@ func _set_res(s: float) -> void:
 	vp.scaling_3d_scale = 1.0 if s > 0.995 else s
 
 func _cycle_quality() -> void:
-	# AUTO -> LOW -> MEDIUM -> HIGH -> AUTO
+	# AUTO -> LOW -> MEDIUM -> HIGH -> ULTRA -> AUTO
 	user_quality += 1
-	if user_quality > 2:
+	if user_quality > 3:
 		user_quality = -1
 	if user_quality >= 0:
 		_apply_quality(user_quality)
@@ -338,8 +363,8 @@ func _setup_environment() -> void:
 	sm.radius = 1800.0
 	sm.height = 1800.0
 	sm.is_hemisphere = true
-	sm.radial_segments = 32
-	sm.rings = 12
+	sm.radial_segments = 48
+	sm.rings = 24
 	cloud_mat = ShaderMaterial.new()
 	cloud_mat.shader = load("res://clouds.gdshader")
 	cloud_mat.set_shader_parameter("cloud_tex", noises[0])
