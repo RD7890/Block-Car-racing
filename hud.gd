@@ -399,8 +399,8 @@ func _draw_gear_module() -> void:
         _pill(dn_r, "R", g_val == -1, 22, COL_RED)
         _pill(up_r, "D", g_val >= 1, 22, COL_CYAN)
     else:
-        var shift_alert := car.at_limiter or (g_val >= 1 and g_val < 6 and float(car.rpm) >= 6600.0)
-        var hdr_col := COL_RED if (g_val == -1 or car.at_limiter) else (COL_GOLD if g_val == 0 else COL_CYAN)
+        var shift_alert: bool = bool(car.at_limiter) or (g_val >= 1 and g_val < 6 and float(car.rpm) >= 6600.0)
+        var hdr_col := COL_RED if (g_val == -1 or bool(car.at_limiter)) else (COL_GOLD if g_val == 0 else COL_CYAN)
         _panel(hr, hdr_col, COL_BG, 9)
         draw_string(font, Vector2(hr.position.x, hr.get_center().y + 6.0), "MANUAL · GEAR " + g_lbl, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 15, hdr_col)
         _pill(dn_r, "-  DN", float(paddle_flash["dn"]) > 0.0, 19, COL_GOLD)
@@ -416,7 +416,7 @@ func _draw() -> void:
     _draw_topbar()
 
     _pill(rects["cam"], "CAM: " + cam_name, false, 15)
-    _pill(rects["gear_mode"], "GEAR: " + ("AUTO" if car.auto_gear else "MANUAL"), car.auto_gear, 15, COL_CYAN)
+    _pill(rects["gear_mode"], "GEAR: " + ("AUTO" if bool(car.auto_gear) else "MANUAL"), bool(car.auto_gear), 15, COL_CYAN)
     _pill(rects["steer"], "STEER: " + ("WHEEL" if steer_mode == 1 else "BTN"), false, 15)
     _pill(rects["flip"], "FLIP CAR", false, 15)
     _pill(rects["reset"], "RESET", false, 15, COL_RED)
