@@ -4,8 +4,8 @@ extends Control
 # the game is fully built and its shaders are compiled, then fades out - no blank gap.
 
 const BG_TOP := Color(0.055, 0.040, 0.095)
-const BG_MID := Color(0.105, 0.060, 0.160)
-const BG_BOT := Color(0.300, 0.140, 0.190)
+const BG_MID := Color(0.090, 0.105, 0.190)
+const BG_BOT := Color(0.560, 0.340, 0.130)
 const ACCENT_A := Color(0.96, 0.28, 0.18)
 const ACCENT_B := Color(1.00, 0.76, 0.30)
 const TIPS := [
@@ -18,7 +18,7 @@ const TIPS := [
 
 var badge_tex: Texture2D
 var bg_tex: GradientTexture2D
-var ver_str := "1.3"
+var ver_str := "1.4"
 var t := 0.0
 var shown := 0.0
 var target := 0.0
@@ -33,7 +33,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	badge_tex = load("res://splash_boot.png") as Texture2D
-	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.3"))
+	ver_str = str(ProjectSettings.get_setting("application/config/version", "1.4"))
 	var g := Gradient.new()
 	g.offsets = PackedFloat32Array([0.0, 0.55, 1.0])
 	g.colors = PackedColorArray([BG_TOP, BG_MID, BG_BOT])
@@ -107,7 +107,7 @@ func _draw() -> void:
 	draw_string(font, Vector2(2.0, ty + 3.0), "BLOCK CAR RACING", HORIZONTAL_ALIGNMENT_CENTER, s.x, title_fs, Color(0.0, 0.0, 0.0, 0.55))
 	draw_string(font, Vector2(0.0, ty), "BLOCK CAR RACING", HORIZONTAL_ALIGNMENT_CENTER, s.x, title_fs, Color(1.0, 0.96, 0.90, 1.0))
 	var sub_fs := int(clampf(title_fs * 0.36, 13.0, 22.0))
-	draw_string(font, Vector2(0.0, ty + sub_fs * 1.9), "SUNSET HIGHWAY   v" + ver_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, sub_fs, Color(1.0, 0.76, 0.44, 0.9))
+	draw_string(font, Vector2(0.0, ty + sub_fs * 1.9), "GOLDEN HOUR HIGHWAY   v" + ver_str, HORIZONTAL_ALIGNMENT_CENTER, s.x, sub_fs, Color(1.0, 0.76, 0.44, 0.9))
 
 	# real progress bar
 	var bar_w := clampf(s.x * 0.56, 260.0, 620.0)

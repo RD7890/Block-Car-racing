@@ -31,6 +31,8 @@ var sun: DirectionalLight3D
 var fill: DirectionalLight3D
 var env: Environment
 var sky_mat: ShaderMaterial
+var cloud_mat: ShaderMaterial
+var dome: MeshInstance3D
 
 var ready_to_run := false
 var mode := 0
@@ -214,6 +216,7 @@ func _apply_quality(q: int, restore_scale: float = -1.0) -> void:
 	res_scale = clampf(start, res_min, res_cap)
 	_set_res(res_scale)
 	car.set_quality(quality)
+	cloud_mat.set_shader_parameter("quality", 0.0 if quality == 0 else 1.0)
 	scenery.set_quality(quality)
 	if hud != null:
 		hud.quality_label = ("AUTO " if user_quality < 0 else "") + String(QUALITY_NAMES[quality])
@@ -281,9 +284,9 @@ func _adapt(dt: float) -> void:
 
 func _setup_environment() -> void:
 	sun = DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-24.0, 100.0, 0.0)
-	sun.light_color = Color(1.0, 0.78, 0.55)
-	sun.light_energy = 1.5
+	sun.rotation_degrees = Vector3(-16.0, 100.0, 0.0)   # low golden-hour sun
+	sun.light_color = Color(1.0, 0.76, 0.44)
+	sun.light_energy = 1.6
 	sun.shadow_enabled = true
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 	sun.directional_shadow_max_distance = 65.0
@@ -299,7 +302,6 @@ func _setup_environment() -> void:
 	sky_mat = ShaderMaterial.new()
 	sky_mat.shader = load("res://sky.gdshader")
 	sky_mat.set_shader_parameter("sun_dir", sun.global_transform.basis.z)
-	sky_mat.set_shader_parameter("cloud_tex", noises[0])
 	var sky := Sky.new()
 	sky.sky_material = sky_mat
 	# The sky is static, so its reflection map is built once at a small size
@@ -311,7 +313,7 @@ func _setup_environment() -> void:
 	env.background_mode = Environment.BG_SKY
 	env.sky = sky
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color(0.70, 0.62, 0.72)
+	env.ambient_light_color = Color(0.60, 0.65, 0.76)
 	env.ambient_light_energy = 0.9
 	env.reflected_light_source = Environment.REFLECTION_SOURCE_SKY
 	env.tonemap_mode = Environment.TONE_MAPPER_ACES
@@ -320,16 +322,35 @@ func _setup_environment() -> void:
 	env.glow_intensity = 0.35
 	env.glow_hdr_threshold = 1.1
 	env.fog_enabled = true
-	env.fog_light_color = Color(0.98, 0.66, 0.46)
+	env.fog_light_color = Color(0.95, 0.77, 0.52)
 	env.fog_density = 0.0016
 	env.fog_sky_affect = 0.0
-	env.fog_sun_scatter = 0.2
+	env.fog_sun_scatter = 0.35
 	env.adjustment_enabled = true
 	env.adjustment_contrast = 1.08
 	env.adjustment_saturation = 1.15
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
+
+	# cloud dome: follows the camera, clouds drift with TIME (kept out of the sky shader on purpose)
+	var sm := SphereMesh.new()
+	sm.radius = 1800.0
+	sm.height = 1800.0
+	sm.is_hemisphere = true
+	sm.radial_segments = 32
+	sm.rings = 12
+	cloud_mat = ShaderMaterial.new()
+	cloud_mat.shader = load("res://clouds.gdshader")
+	cloud_mat.set_shader_parameter("cloud_tex", noises[0])
+	cloud_mat.set_shader_parameter("sun_dir", sun.global_transform.basis.z)
+	cloud_mat.render_priority = -127  # draw behind every other transparent thing
+	dome = MeshInstance3D.new()
+	dome.mesh = sm
+	dome.material_override = cloud_mat
+	dome.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	dome.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	add_child(dome)
 
 # ---------- camera ----------
 
@@ -388,4 +409,5 @@ func _update_camera(dt: float) -> Vector3:
 		cam.global_position = pos + shake
 		cam.look_at(cp + Vector3.UP * float(m["look"]), Vector3.UP)
 	cam.fov = lerpf(cam.fov, fov_t, 1.0 - exp(-3.0 * dt))
+	dome.global_position = cam.global_position
 	return cp
