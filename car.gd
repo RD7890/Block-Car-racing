@@ -1,12 +1,21 @@
 extends CharacterBody3D
 
+signal crashed
+signal car_reset
+signal gear_changed(new_gear: int)
+
 const BlockyCar = preload("res://blocky_car.gd")
 const SAVE_PATH := "user://car_cfg.cfg"
 const ROAD_HALF := 5.55
 const WALL_INNER := 6.00
+const IDLE_RPM := 900.0
+const SHIFT_RPM := 6500.0
+const REDLINE_RPM := 7500.0
+const GEAR_MAX_SPEED := [16.5, 0.0, 13.0, 23.0, 34.0, 45.0, 56.0, 66.0]
+const GEAR_ACCEL_MULT := [0.75, 0.0, 1.45, 1.15, 0.95, 0.80, 0.65, 0.52]
 
 @export var target_length := 4.5
-@export var max_speed := 58.0
+@export var max_speed := 66.0
 @export var accel := 26.0
 @export var brake_force := 45.0
 @export var wheelbase := 2.7
@@ -15,6 +24,11 @@ const WALL_INNER := 6.00
 var in_throttle := 0.0
 var in_brake := 0.0
 var in_steer := 0.0
+
+var gear := 1
+var rpm := IDLE_RPM
+var at_limiter := false
+var _crash_cd := 0.0
 
 var vel := Vector3.ZERO
 var yaw := 0.0
@@ -220,6 +234,10 @@ func reset() -> void:
 	speed = 0.0
 	yaw = 0.0
 	steer = 0.0
+	gear = 1
+	rpm = IDLE_RPM
+	at_limiter = false
+	_crash_cd = 0.0
 	pitch = 0.0
 	roll = 0.0
 	impact = 0.0
@@ -229,6 +247,27 @@ func reset() -> void:
 	global_position = Vector3.ZERO
 	rotation = Vector3.ZERO
 	reset_physics_interpolation()
+	car_reset.emit()
+
+func shift_up() -> void:
+	if gear < 6:
+		gear += 1
+		gear_changed.emit(gear)
+
+func shift_down() -> void:
+	if gear > 0:
+		gear -= 1
+		gear_changed.emit(gear)
+	elif gear == 0 and speed < 4.0:
+		gear = -1
+		gear_changed.emit(gear)
+
+func gear_label() -> String:
+	if gear == -1:
+		return "R"
+	if gear == 0:
+		return "N"
+	return str(gear)
 
 # ---------- effects ----------
 
@@ -371,6 +410,7 @@ func _clamp_to_walls(v_f: float) -> Vector3:
 
 func _physics_process(dt: float) -> void:
 	dt = minf(dt, 0.05)
+	_crash_cd = maxf(_crash_cd - dt, 0.0)
 	var basis_y := Basis(Vector3.UP, yaw)
 	var fwd := -basis_y.z
 	var right := basis_y.x
@@ -378,18 +418,64 @@ func _physics_process(dt: float) -> void:
 	var v_l := vel.dot(right)
 	var prev_vf := v_f
 
-	if in_throttle > 0.01:
-		if v_f < -0.5:
-			v_f += brake_force * dt
+	# Manual 6-speed + N + R transmission physics
+	var g_idx := gear + 1
+	var g_top: float = GEAR_MAX_SPEED[g_idx]
+	var target_rpm := IDLE_RPM
+	at_limiter = false
+
+	if gear == 0:
+		# Neutral: rev engine freely, coast smoothly
+		if in_brake > 0.01:
+			v_f = move_toward(v_f, 0.0, brake_force * dt)
 		else:
-			v_f += accel * (1.0 - clampf(v_f / max_speed, 0.0, 1.0)) * dt
-	if in_brake > 0.01:
-		if v_f > 0.5:
-			v_f -= brake_force * dt
+			v_f = move_toward(v_f, 0.0, 3.2 * dt)
+		target_rpm = 7100.0 if in_throttle > 0.01 else IDLE_RPM
+	elif gear == -1:
+		# Reverse
+		if in_brake > 0.01:
+			v_f = move_toward(v_f, 0.0, brake_force * dt)
+		elif in_throttle > 0.01:
+			if v_f > 0.5:
+				v_f -= brake_force * dt
+			else:
+				v_f = maxf(v_f - accel * float(GEAR_ACCEL_MULT[0]) * dt, -g_top)
 		else:
-			v_f = maxf(v_f - accel * 0.6 * dt, -max_speed * 0.3)
-	if in_throttle < 0.01 and in_brake < 0.01:
-		v_f = move_toward(v_f, 0.0, 6.0 * dt)
+			v_f = move_toward(v_f, 0.0, 5.5 * dt)
+		target_rpm = clampf(IDLE_RPM + (absf(v_f) / maxf(g_top, 1.0)) * (REDLINE_RPM - IDLE_RPM), IDLE_RPM, REDLINE_RPM)
+	else:
+		# Forward gears 1..6 with RPM torque curve, lugging, engine braking & rev limiter
+		var wheel_rpm := IDLE_RPM + (maxf(v_f, 0.0) / g_top) * (REDLINE_RPM - IDLE_RPM)
+		var torque_mult := 1.0
+		if gear >= 2 and wheel_rpm < 2200.0:
+			torque_mult = lerpf(0.42, 0.88, clampf((wheel_rpm - IDLE_RPM) / 1300.0, 0.0, 1.0))
+		elif wheel_rpm <= 6400.0:
+			torque_mult = lerpf(0.88, 1.12, clampf((wheel_rpm - 2200.0) / 3000.0, 0.0, 1.0))
+		else:
+			torque_mult = lerpf(1.12, 0.55, clampf((wheel_rpm - 6400.0) / 1100.0, 0.0, 1.0))
+
+		if in_brake > 0.01:
+			v_f = move_toward(v_f, 0.0, brake_force * dt)
+		elif in_throttle > 0.01:
+			if v_f < -0.5:
+				v_f += brake_force * dt
+			elif v_f < g_top:
+				v_f = minf(v_f + accel * float(GEAR_ACCEL_MULT[g_idx]) * torque_mult * dt, g_top + 0.35)
+			else:
+				at_limiter = true
+				v_f = move_toward(v_f, g_top, 14.0 * dt)
+		else:
+			var eng_brake := maxf(7.4 - float(gear) * 0.8, 2.6)
+			v_f = move_toward(v_f, 0.0, eng_brake * dt)
+			if v_f > g_top:
+				v_f = move_toward(v_f, g_top, 16.0 * dt)
+
+		var slip_rpm := 320.0 if (in_throttle > 0.01 and v_f < 2.5) else 0.0
+		target_rpm = clampf(wheel_rpm + slip_rpm, IDLE_RPM, REDLINE_RPM + (220.0 if at_limiter else 0.0))
+
+	if at_limiter:
+		target_rpm += sin(float(Time.get_ticks_msec()) * 0.045) * 180.0
+	rpm = lerpf(rpm, target_rpm, 1.0 - exp(-14.0 * dt))
 
 	var s_abs := clampf(absf(v_f) / 30.0, 0.0, 1.0)
 	var g := grip - 2.0 * absf(steer) / 0.55 * s_abs
@@ -436,6 +522,15 @@ func _physics_process(dt: float) -> void:
 				scraping = true
 				spark_pos = col.get_position()
 				spark_pos.y = clampf(spark_pos.y, 0.25, 0.75)
+		elif obj != null and obj.is_in_group("traffic"):
+			vel = vel * 0.28 + n_xz * maxf(into * 0.35, 5.5)
+			impact = 0.95
+			scraping = true
+			spark_pos = col.get_position()
+			spark_pos.y = clampf(spark_pos.y, 0.3, 0.9)
+			if _crash_cd <= 0.0:
+				_crash_cd = 1.2
+				crashed.emit()
 		elif obj != null and (obj.is_in_group("tree") or obj.is_in_group("lamp")):
 			if into > 0.5:
 				vel += n_xz * (into * 0.25)

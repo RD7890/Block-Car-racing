@@ -1,5 +1,7 @@
 extends Node3D
 
+const TrafficScript = preload("res://traffic.gd")
+
 const ROAD_HALF := 5.55
 const CURB_OUTER := 6.00
 const WALL_INNER := 6.00
@@ -66,6 +68,7 @@ var oak_viz_wz := PackedFloat32Array()
 
 
 var target_car: Node3D
+var traffic: Node3D
 var built := false
 var trunk_mat: StandardMaterial3D
 var leaf_mat: StandardMaterial3D
@@ -127,11 +130,21 @@ func build_steps() -> Array:
 		["Planting the forest", 0.5, _build_trees_instances],
 		["Lighting the lamps", 0.4, _build_lamps],
 		["Laying collision", 0.3, _build_static_road_and_walls],
+		["Spawning highway traffic", 0.8, _build_traffic],
 		["Finishing the track", 0.1, _finish_build],
 	]
 
+func _build_traffic() -> void:
+	traffic = TrafficScript.new()
+	traffic.name = "Traffic"
+	add_child(traffic)
+	if target_car != null:
+		traffic.bind_player(target_car)
+
 func _finish_build() -> void:
 	built = true
+	if traffic != null and target_car != null and traffic.player_car == null:
+		traffic.bind_player(target_car)
 	update_physics(Vector3.ZERO)
 	update(Vector3.ZERO)
 

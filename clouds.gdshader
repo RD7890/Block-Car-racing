@@ -39,6 +39,11 @@ void fragment() {
 
     vec3 d = normalize(dir);
     float el = asin(clamp(d.y, -1.0, 1.0));
+    if (el <= 0.0 || el > 0.56) {
+        ALBEDO = vec3(0.0);
+        ALPHA = 0.0;
+        return;
+    }
     float waz = atan(d.x, -d.z);                              // world azimuth, 0 = straight down the road
     float u = mod(waz + K_PI - TIME * drift, K_TAU);          // drifting cloud space
     float slot_w = K_TAU / SLOTS;
