@@ -58,6 +58,11 @@ static func _get_shared_mats() -> Dictionary:
 	m_glass.roughness = 0.1
 	m_glass.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 
+	var m_glass_opaque := StandardMaterial3D.new()
+	m_glass_opaque.vertex_color_use_as_albedo = true
+	m_glass_opaque.metallic = 0.35
+	m_glass_opaque.roughness = 0.08
+
 	var m_emit := StandardMaterial3D.new()
 	m_emit.vertex_color_use_as_albedo = true
 	m_emit.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -67,6 +72,7 @@ static func _get_shared_mats() -> Dictionary:
 		"matte": m_matte,
 		"metal": m_metal,
 		"glass": m_glass,
+		"glass_opaque": m_glass_opaque,
 		"emit": m_emit,
 	}
 	return _shared_mats
@@ -179,6 +185,8 @@ func build(p_body: Color = Color(0.10, 0.44, 0.94), p_hood: Color = Color(0.16, 
 	hood_col = p_hood
 	stripe_col = p_stripe
 	_init_colors()
+	if not include_interior:
+		colors["glass"] = {"bucket": "glass_opaque", "col": Color(0.06, 0.12, 0.18)}
 	var r := Node3D.new()
 	r.name = "BlockyCar"
 	_body(r)

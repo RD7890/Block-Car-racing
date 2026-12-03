@@ -78,9 +78,15 @@ func bind_player(p_car: Node3D) -> void:
 			player_car.car_reset.connect(_on_car_reset)
 	reset_traffic(false)
 
+func _disable_shadows(n: Node) -> void:
+	if n is MeshInstance3D:
+		(n as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for ch in n.get_children():
+		_disable_shadows(ch)
+
 func _spawn_pool() -> void:
 	var col_shape := BoxShape3D.new()
-	col_shape.size = Vector3(1.90, 1.45, 4.38)
+	col_shape.size = Vector3(1.88, 1.45, 4.34)
 
 	for i in range(POOL_SIZE):
 		var body := AnimatableBody3D.new()
@@ -95,6 +101,7 @@ func _spawn_pool() -> void:
 		var pal: Array = PALETTE[i % PALETTE.size()]
 		var model := BlockyCar.new().build(pal[0] as Color, pal[1] as Color, pal[2] as Color, false)
 		model.scale = Vector3.ONE * 0.94
+		_disable_shadows(model)
 		body.add_child(model)
 
 		var blob := MeshInstance3D.new()
@@ -158,6 +165,7 @@ func reset_traffic(keep_popup: bool = false) -> void:
 		var body: AnimatableBody3D = c["body"]
 		body.global_position = Vector3(c["x"], 0.0, c["z"])
 		body.rotation = Vector3.ZERO
+		body.reset_physics_interpolation()
 
 func get_car_velocity(obj: Object) -> Vector3:
 	if obj == null:
@@ -181,7 +189,13 @@ func on_bump(obj: Object, push_dir: Vector3, is_high_speed: bool) -> void:
 		c["cur_speed"] = maxf(float(c["cur_speed"]), 16.0)
 		c["z"] -= maxf(0.0, -push_dir.z) * 0.25
 
-func _is_lane_safe(idx: int, cand_lane: int, z_pos: float) -> bool:
+func _is_lane_safe(idx: int, cand_lane: int, z_pos: float, check_player: bool = false) -> bool:
+	if check_player and player_car != null:
+		var pdz := player_car.global_position.z - z_pos
+		if pdz > -22.0 and pdz < 26.0:
+			var lane_x: float = LANE_X[cand_lane]
+			if absf(player_car.global_position.x - lane_x) < 2.6:
+				return false
 	var occ0 := cand_lane == 0
 	var occ1 := cand_lane == 1
 	var occ2 := cand_lane == 2
@@ -239,10 +253,14 @@ func _place_ahead(idx: int, pz: float, near_mode: bool) -> void:
 	c["lane"] = chosen
 	c["target_lane"] = chosen
 	c["x"] = LANE_X[chosen]
-	c["base_speed"] = rng.randf_range(13.0, 28.0)
+	c["base_speed"] = rng.randf_range(13.0, 26.0)
 	c["cur_speed"] = c["base_speed"]
 	c["scored"] = false
 	c["bump_cd"] = 0.0
+	var body: AnimatableBody3D = c["body"]
+	body.global_position = Vector3(float(c["x"]), 0.0, float(c["z"]))
+	body.rotation = Vector3.ZERO
+	body.reset_physics_interpolation()
 
 func _on_player_crashed() -> void:
 	if score > best_score:
@@ -279,8 +297,8 @@ func _physics_process(dt: float) -> void:
 			combo = 1
 
 	var spd: float = player_car.speed
-	if spd > 8.0:
-		_dist_acc += spd * dt * 0.55 * float(combo)
+	if spd > 12.0 and int(player_car.gear) >= 1:
+		_dist_acc += spd * dt * 0.45 * float(combo)
 		if _dist_acc >= 1.0:
 			var add := int(_dist_acc)
 			_dist_acc -= float(add)
@@ -324,7 +342,7 @@ func _physics_process(dt: float) -> void:
 			if my_lane == my_tgt and best_gap < 36.0 and base_spd > ahead_spd + 1.2:
 				var cands: Array[int] = [1] if (my_lane == 0 or my_lane == 2) else ([0, 2] if (i % 2 == 0) else [2, 0])
 				for cand in cands:
-					if _is_lane_safe(i, cand, my_z):
+					if _is_lane_safe(i, cand, my_z, true):
 						c["target_lane"] = cand
 						my_tgt = cand
 						break
@@ -359,35 +377,35 @@ func _physics_process(dt: float) -> void:
 		for fw in c["front_wheels"]:
 			(fw as Node3D).rotation.y = -steer_vis * 1.4
 
-		# Anti-stick safety: ensure player box never remains overlapping a traffic car
+		# Anti-stick safety: cleanly keep player box separated without locking to traffic
 		var adx := player_car.global_position.x - float(c["x"])
 		var adz := player_car.global_position.z - float(c["z"])
-		if absf(adx) < 1.98 and absf(adz) < 4.42:
-			var pen_x := 1.98 - absf(adx)
-			var pen_z := 4.42 - absf(adz)
-			if pen_x < pen_z:
+		if absf(adx) < 1.94 and absf(adz) < 4.36:
+			var pen_x := 1.94 - absf(adx)
+			var pen_z := 4.36 - absf(adz)
+			if pen_x < pen_z * 1.4:
 				var sx := 1.0 if adx >= 0.0 else -1.0
-				player_car.global_position.x = clampf(float(c["x"]) + sx * 2.02, -4.9, 4.9)
+				player_car.global_position.x = clampf(float(c["x"]) + sx * 1.98, -4.95, 4.95)
 			else:
 				var sz := 1.0 if adz >= 0.0 else -1.0
-				player_car.global_position.z = float(c["z"]) + sz * 4.46
+				player_car.global_position.z = float(c["z"]) + sz * 4.40
 
 		# Score overtake when player passes in front of this AI car (pz < ai_z - 3.8)
 		if not bool(c["scored"]) and pz < float(c["z"]) - 3.8:
 			c["scored"] = true
-			if float(c["bump_cd"]) <= 0.0 and spd > 8.0:
+			if float(c["bump_cd"]) <= 0.0 and spd > 10.0:
 				var lat_dx := absf(float(c["x"]) - px)
-				if lat_dx < 3.4 and spd > 22.0:
+				if lat_dx < 3.1 and spd > 20.0:
 					combo = mini(combo + 1, 5)
 					combo_timer = 5.0
-					var pts := 150 * combo
+					var pts := 250 * combo
 					score += pts
 					if score > best_score:
 						best_score = score
 					_trigger_popup("NEAR MISS! +" + str(pts), Color(1.0, 0.85, 0.25))
 				else:
-					var pts := 50 * combo
+					var pts := 100 * combo
 					score += pts
 					if score > best_score:
 						best_score = score
-					_trigger_popup("OVERTAKE +" + str(pts), Color(0.55, 0.95, 0.65))
+					_trigger_popup("OVERTAKE +" + str(pts), Color(0.45, 0.96, 0.65))

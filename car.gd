@@ -26,9 +26,13 @@ var in_brake := 0.0
 var in_steer := 0.0
 
 var gear := 1
+var auto_gear := false
 var rpm := IDLE_RPM
 var at_limiter := false
 var _crash_cd := 0.0
+var _auto_shift_cd := 0.0
+var _auto_rev_hold := 0.0
+var _traffic_mgr: Node = null
 
 var vel := Vector3.ZERO
 var yaw := 0.0
@@ -65,7 +69,8 @@ func _ready() -> void:
 
 	var cf := ConfigFile.new()
 	if cf.load(SAVE_PATH) == OK:
-		flipped = cf.get_value("car", "flipped", false)
+		flipped = bool(cf.get_value("car", "flipped", false))
+		auto_gear = bool(cf.get_value("car", "auto_gear", false))
 
 	car_col = CollisionShape3D.new()
 	car_col.name = "CarCollision"
@@ -220,13 +225,26 @@ func _update_roles() -> void:
 		d["front"] = visual.to_local(st.global_position).z < 0.0
 		d["sign"] = 1.0 if visual.global_transform.basis.x.dot(st.global_transform.basis.x) > 0.0 else -1.0
 
+func _save_cfg() -> void:
+	var cf := ConfigFile.new()
+	cf.set_value("car", "flipped", flipped)
+	cf.set_value("car", "auto_gear", auto_gear)
+	cf.save(SAVE_PATH)
+
 func flip() -> void:
 	flipped = not flipped
 	flip_node.rotation.y = PI if flipped else 0.0
 	_update_roles()
-	var cf := ConfigFile.new()
-	cf.set_value("car", "flipped", flipped)
-	cf.save(SAVE_PATH)
+	_save_cfg()
+
+func toggle_auto_gear() -> void:
+	auto_gear = not auto_gear
+	_auto_shift_cd = 0.0
+	_auto_rev_hold = 0.0
+	if auto_gear and gear == 0:
+		gear = 1
+		gear_changed.emit(gear)
+	_save_cfg()
 
 func reset() -> void:
 	vel = Vector3.ZERO
@@ -238,6 +256,8 @@ func reset() -> void:
 	rpm = IDLE_RPM
 	at_limiter = false
 	_crash_cd = 0.0
+	_auto_shift_cd = 0.0
+	_auto_rev_hold = 0.0
 	pitch = 0.0
 	roll = 0.0
 	impact = 0.0
@@ -416,9 +436,42 @@ func _clamp_to_walls(v_f: float) -> Vector3:
 			return Vector3(sgn * WALL_INNER, 0.45, global_position.z)
 	return Vector3.ZERO
 
+func _update_auto_gear(dt: float, v_f: float) -> void:
+	_auto_shift_cd = maxf(_auto_shift_cd - dt, 0.0)
+	if in_throttle > 0.05 and gear <= 0:
+		gear = 1
+		_auto_shift_cd = 0.28
+		_auto_rev_hold = 0.0
+		gear_changed.emit(gear)
+		return
+	if in_brake > 0.05 and absf(v_f) < 0.7 and gear >= 0:
+		_auto_rev_hold += dt
+		if _auto_rev_hold >= 0.32:
+			gear = -1
+			_auto_shift_cd = 0.25
+			gear_changed.emit(gear)
+			return
+	elif in_brake <= 0.05:
+		_auto_rev_hold = 0.0
+	if gear < 1 or _auto_shift_cd > 0.0:
+		return
+	if gear < 6 and in_throttle > 0.1 and rpm >= 6250.0:
+		gear += 1
+		_auto_shift_cd = 0.26
+		gear_changed.emit(gear)
+	elif gear > 1:
+		var down_top: float = float(GEAR_MAX_SPEED[gear])
+		var want_kickdown := in_throttle > 0.45 and rpm <= 3500.0
+		if (rpm <= 2350.0 or want_kickdown) and v_f < down_top * 0.86:
+			gear -= 1
+			_auto_shift_cd = 0.26
+			gear_changed.emit(gear)
+
 func _physics_process(dt: float) -> void:
 	dt = minf(dt, 0.05)
 	_crash_cd = maxf(_crash_cd - dt, 0.0)
+	if _traffic_mgr == null:
+		_traffic_mgr = get_tree().get_first_node_in_group("traffic_mgr")
 	var basis_y := Basis(Vector3.UP, yaw)
 	var fwd := -basis_y.z
 	var right := basis_y.x
@@ -426,7 +479,10 @@ func _physics_process(dt: float) -> void:
 	var v_l := vel.dot(right)
 	var prev_vf := v_f
 
-	# Manual 6-speed + N + R transmission physics
+	if auto_gear:
+		_update_auto_gear(dt, v_f)
+
+	# 6-speed + N + R transmission physics
 	var g_idx := gear + 1
 	var g_top: float = GEAR_MAX_SPEED[g_idx]
 	var target_rpm := IDLE_RPM
@@ -440,10 +496,11 @@ func _physics_process(dt: float) -> void:
 			v_f = move_toward(v_f, 0.0, 3.2 * dt)
 		target_rpm = 7100.0 if in_throttle > 0.01 else IDLE_RPM
 	elif gear == -1:
-		# Reverse
-		if in_brake > 0.01:
+		# Reverse (in AUTO mode, holding brake also accelerates cleanly in reverse)
+		var rev_push := in_throttle > 0.01 or (auto_gear and in_brake > 0.01 and _auto_rev_hold >= 0.32)
+		if (not auto_gear or in_throttle <= 0.01) and in_brake > 0.01 and (not auto_gear or _auto_rev_hold < 0.32):
 			v_f = move_toward(v_f, 0.0, brake_force * dt)
-		elif in_throttle > 0.01:
+		elif rev_push:
 			if v_f > 0.5:
 				v_f -= brake_force * dt
 			else:
@@ -531,11 +588,11 @@ func _physics_process(dt: float) -> void:
 				spark_pos = col.get_position()
 				spark_pos.y = clampf(spark_pos.y, 0.25, 0.75)
 		elif obj != null and obj.is_in_group("traffic"):
-			var tm := get_tree().get_first_node_in_group("traffic_mgr")
+			var tm := _traffic_mgr
 			var ai_vel: Vector3 = tm.get_car_velocity(obj) if tm != null else Vector3(0.0, 0.0, -16.0)
 			var rel_into := -(pre_vel - ai_vel).dot(n_xz)
-			if rel_into >= 14.0:
-				# High-speed crash (~50+ km/h impact delta): reset score & respawn car cleanly
+			if rel_into >= 15.0:
+				# High-speed crash (~54+ km/h impact delta): reset score & respawn car cleanly
 				if tm != null:
 					tm.on_bump(obj, n_xz, true)
 				impact = 1.0
@@ -548,15 +605,14 @@ func _physics_process(dt: float) -> void:
 					reset()
 					return
 			else:
-				# Slow bump / side rub: deflect smoothly without sticking or resetting!
+				# Slow bump / side brush: separate cleanly along normal with zero speed-locking!
 				if tm != null:
 					tm.on_bump(obj, n_xz, false)
-				global_position += n_xz * 0.08
-				vel.x += n_xz.x * maxf(absf(rel_into) * 0.45, 3.2)
-				if absf(n_xz.z) > 0.5:
-					vel.z = ai_vel.z
+				global_position += n_xz * 0.14
+				if rel_into > 0.0:
+					vel += n_xz * maxf(rel_into * 0.65, 2.8)
 				impact = maxf(impact, clampf(rel_into / 18.0, 0.04, 0.25))
-				scraping = rel_into > 4.0
+				scraping = rel_into > 5.0
 				if scraping:
 					spark_pos = col.get_position()
 					spark_pos.y = clampf(spark_pos.y, 0.3, 0.8)

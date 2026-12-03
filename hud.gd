@@ -7,9 +7,14 @@ signal cycle_quality
 const SETTINGS := "user://settings.cfg"
 const TEX_GAS: Texture2D = preload("res://gas_pedal.png")
 const TEX_BRAKE: Texture2D = preload("res://brake_pedal.png")
-const TEX_KNOB: Texture2D = preload("res://shift_knob.png")
-const SHIFTER_GEARS := [6, 5, 4, 3, 2, 1, 0, -1]
-const SHIFTER_LABELS := ["6", "5", "4", "3", "2", "1", "N", "R"]
+
+const COL_BG := Color(0.05, 0.06, 0.10, 0.74)
+const COL_BG_HI := Color(0.14, 0.22, 0.34, 0.85)
+const COL_BORDER := Color(1.0, 1.0, 1.0, 0.20)
+const COL_CYAN := Color(0.24, 0.76, 0.98)
+const COL_GOLD := Color(0.98, 0.80, 0.22)
+const COL_RED := Color(0.96, 0.26, 0.28)
+const COL_GREEN := Color(0.24, 0.88, 0.48)
 
 var car
 var traffic
@@ -21,9 +26,7 @@ var owned := {}
 var pressed := {"left": false, "right": false, "gas": false, "brake": false}
 var gas_press := 0.0
 var brake_press := 0.0
-var shifter_held := -1
-var shifter_idx := 5.0  # index in SHIFTER_GEARS (5 = "1")
-var shifter_pop := 0.0
+var paddle_flash := {"up": 0.0, "dn": 0.0}
 var rects := {}
 var u := 140.0
 var gauge_c := Vector2.ZERO
@@ -50,11 +53,11 @@ func _ready() -> void:
     var cf := ConfigFile.new()
     if cf.load(SETTINGS) == OK:
         steer_mode = int(cf.get_value("ui", "steer_mode", 1))
-    sb.set_corner_radius_all(16)
-    sb.set_border_width_all(2)
+    sb.set_corner_radius_all(12)
+    sb.set_border_width_all(1)
     var g := Gradient.new()
     g.offsets = PackedFloat32Array([0.0, 0.6, 1.0])
-    g.colors = PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0.05, 0.02, 0.08, 0.5)])
+    g.colors = PackedColorArray([Color(0, 0, 0, 0), Color(0, 0, 0, 0), Color(0.05, 0.02, 0.08, 0.45)])
     vignette = GradientTexture2D.new()
     vignette.gradient = g
     vignette.fill = GradientTexture2D.FILL_RADIAL
@@ -64,64 +67,70 @@ func _ready() -> void:
     vignette.height = 128
     _layout()
 
-func _gear_to_idx(g: int) -> int:
-    for i in range(SHIFTER_GEARS.size()):
-        if int(SHIFTER_GEARS[i]) == g:
-            return i
-    return 5
-
 func _layout() -> void:
     var s := get_viewport_rect().size
     if s == _last_size:
         return
     _last_size = s
     u = clampf(s.y * 0.2, 90.0, 170.0)
-    var m := u * 0.24
-    var bw := u * 1.28
-    var bh := u * 0.40
-    var gap := m * 0.36
+    var m := u * 0.22
+    var gap := maxf(m * 0.30, 6.0)
+    var bh := u * 0.34
+    var bw := u * 0.90
 
-    # Top-right 2x2 grid aligned to right edge (s.x - m) and top edge (m)
-    rects["cam"] = Rect2(s.x - m - bw * 2.0 - gap, m, bw, bh)
-    rects["steer"] = Rect2(s.x - m - bw, m, bw, bh)
-    rects["flip"] = Rect2(s.x - m - bw * 2.0 - gap, m + bh + gap, bw, bh)
-    rects["reset"] = Rect2(s.x - m - bw, m + bh + gap, bw, bh)
-
-    # Top-left circular tachometer backdrop aligned flush inside (m, m)
-    gauge_r = u * 0.78
-    var outer_r := gauge_r * 1.14
+    # Top-left tachometer aligned inside (m, m)
+    gauge_r = u * 0.70
+    var outer_r := gauge_r * 1.15
     gauge_c = Vector2(m + outer_r, m + outer_r)
 
-    # Top-center aligned Score + FPS/GFX stacked cards matching exact 2*bh + gap height
-    var cw := u * 1.85
-    var cx := (s.x - cw) * 0.5
-    rects["score"] = Rect2(cx, m, cw, bh)
-    rects["fps"] = Rect2(cx, m + bh + gap, cw, bh)
+    # Top-right compact 3x2 flush dashboard grid aligned to (s.x - m, m)
+    var grid_w := bw * 3.0 + gap * 2.0
+    var gx0 := s.x - m - grid_w
+    rects["cam"] = Rect2(gx0, m, bw, bh)
+    rects["gear_mode"] = Rect2(gx0 + bw + gap, m, bw, bh)
+    rects["steer"] = Rect2(gx0 + (bw + gap) * 2.0, m, bw, bh)
+    var half_w := (grid_w - gap) * 0.5
+    rects["flip"] = Rect2(gx0, m + bh + gap, half_w, bh)
+    rects["reset"] = Rect2(gx0 + half_w + gap, m + bh + gap, half_w, bh)
 
-    # Bottom-left steering controls aligned to left edge (m) and bottom edge (s.y - m)
+    # Top-center unified telemetry bar centered in free span between gauge and right grid
+    var left_lim := gauge_c.x + outer_r + gap * 2.0
+    var right_lim := gx0 - gap * 2.0
+    var bar_w := clampf(right_lim - left_lim, u * 2.0, u * 3.0)
+    var bar_x := clampf((s.x - bar_w) * 0.5, left_lim, maxf(left_lim, right_lim - bar_w))
+    var bar_h := bh * 1.18
+    rects["topbar"] = Rect2(bar_x, m, bar_w, bar_h)
+    rects["fps"] = Rect2(bar_x + bar_w * 0.62, m, bar_w * 0.38, bar_h)
+
+    # Bottom-left steering paddles or wheel aligned to (m, s.y - m)
     var bot_y := s.y - m
-    var btn_s := u * 0.94
+    var btn_s := u * 0.88
     rects["left"] = Rect2(m, bot_y - btn_s, btn_s, btn_s)
-    rects["right"] = Rect2(m + btn_s + gap * 1.5, bot_y - btn_s, btn_s, btn_s)
-    wheel_r = u * 1.02
+    rects["right"] = Rect2(m + btn_s + gap * 1.6, bot_y - btn_s, btn_s, btn_s)
+    wheel_r = u * 0.98
     wheel_center = Vector2(m + wheel_r * 1.05, bot_y - wheel_r * 1.05)
 
-    # Bottom-right aligned control cluster: [SHIFTER] [BRAKE] [GAS] flush to bottom edge (bot_y)
-    var pgap := m * 0.55
-    var gas_h := u * 1.88
+    # Bottom-right flush cluster: [GEAR MODULE above BRAKE] + [TALL GAS]
+    var pgap := gap * 1.5
+    var gas_h := u * 1.64
     var gas_w := gas_h * (195.0 / 384.0)
     var gas_x := s.x - m - gas_w
     rects["gas"] = Rect2(gas_x, bot_y - gas_h, gas_w, gas_h)
 
-    var brk_w := u * 1.34
+    var brk_w := u * 1.24
     var brk_h := brk_w * (216.0 / 384.0)
     var brk_x := gas_x - pgap - brk_w
     rects["brake"] = Rect2(brk_x, bot_y - brk_h, brk_w, brk_h)
 
-    var sh_w := u * 0.96
-    var sh_h := gas_h
-    var sh_x := brk_x - pgap - sh_w
-    rects["shifter"] = Rect2(sh_x, bot_y - sh_h, sh_w, sh_h)
+    var mod_top := bot_y - gas_h
+    var mod_h := maxf((bot_y - brk_h - pgap) - mod_top, u * 0.65)
+    var hdr_h := mod_h * 0.32
+    rects["gear_hdr"] = Rect2(brk_x, mod_top, brk_w, hdr_h)
+    var pad_y := mod_top + hdr_h + 6.0
+    var pad_h := maxf(mod_h - hdr_h - 6.0, bh)
+    var pad_w := (brk_w - gap) * 0.5
+    rects["gear_dn"] = Rect2(brk_x, pad_y, pad_w, pad_h)
+    rects["gear_up"] = Rect2(brk_x + pad_w + gap, pad_y, pad_w, pad_h)
 
 func _toggle_steer() -> void:
     steer_mode = 1 - steer_mode
@@ -137,12 +146,20 @@ func _input(e: InputEvent) -> void:
                 cycle_camera.emit()
             elif e.physical_keycode == KEY_V:
                 _toggle_steer()
+            elif e.physical_keycode == KEY_G:
+                car.toggle_auto_gear()
             elif e.physical_keycode == KEY_E or e.physical_keycode == KEY_SHIFT:
-                car.shift_up()
-                shifter_pop = 0.16
+                if car.auto_gear:
+                    car.set_gear(1)
+                else:
+                    car.shift_up()
+                paddle_flash["up"] = 0.16
             elif e.physical_keycode == KEY_Q:
-                car.shift_down()
-                shifter_pop = 0.16
+                if car.auto_gear:
+                    car.set_gear(-1)
+                else:
+                    car.shift_down()
+                paddle_flash["dn"] = 0.16
         return
     if e is InputEventScreenTouch:
         if e.pressed:
@@ -150,8 +167,6 @@ func _input(e: InputEvent) -> void:
             touches[e.index] = e.position
             _begin_touch(e.index, e.position)
         else:
-            if e.index == shifter_held:
-                shifter_held = -1
             touches.erase(e.index)
             owned.erase(e.index)
             if e.index == wheel_held:
@@ -165,52 +180,36 @@ func _input(e: InputEvent) -> void:
             var a: float = (e.position - wheel_center).angle()
             wheel_angle = clampf(wheel_angle + wrapf(a - wheel_last, -PI, PI), -1.8, 1.8)
             wheel_last = a
-        elif o == "shifter":
-            _update_shifter_touch(e.position)
-
-func _shifter_slot_bounds(r: Rect2) -> Array:
-    var top_pad := r.size.y * 0.17
-    var bot_pad := r.size.y * 0.17
-    var y0 := r.position.y + top_pad
-    var span := maxf(r.size.y - top_pad - bot_pad, 1.0)
-    return [y0, span]
-
-func _update_shifter_touch(pos: Vector2) -> void:
-    var r: Rect2 = rects["shifter"]
-    var b := _shifter_slot_bounds(r)
-    var y0: float = b[0]
-    var span: float = b[1]
-    var t := clampf((pos.y - y0) / span, 0.0, 1.0)
-    var f_idx := t * float(SHIFTER_GEARS.size() - 1)
-    shifter_idx = f_idx
-    var nearest := clampi(roundi(f_idx), 0, SHIFTER_GEARS.size() - 1)
-    var target_g: int = int(SHIFTER_GEARS[nearest])
-    if target_g != int(car.gear):
-        var prev_g: int = int(car.gear)
-        car.set_gear(target_g)
-        if int(car.gear) != prev_g:
-            shifter_pop = 0.18
 
 func _begin_touch(idx: int, pos: Vector2) -> void:
-    for k in ["cam", "steer", "flip", "reset", "fps"]:
+    for k in ["cam", "gear_mode", "steer", "flip", "reset", "fps", "gear_up", "gear_dn"]:
         if (rects[k] as Rect2).grow(6.0).has_point(pos):
             owned[idx] = "btn"
             if k == "cam":
                 cycle_camera.emit()
+            elif k == "gear_mode":
+                car.toggle_auto_gear()
             elif k == "steer":
                 _toggle_steer()
             elif k == "flip":
                 car.flip()
             elif k == "fps":
                 cycle_quality.emit()
+            elif k == "gear_up":
+                if car.auto_gear:
+                    car.set_gear(1)
+                else:
+                    car.shift_up()
+                paddle_flash["up"] = 0.18
+            elif k == "gear_dn":
+                if car.auto_gear:
+                    car.set_gear(-1)
+                else:
+                    car.shift_down()
+                paddle_flash["dn"] = 0.18
             else:
                 car.reset()
             return
-    if (rects["shifter"] as Rect2).grow(12.0).has_point(pos):
-        owned[idx] = "shifter"
-        shifter_held = idx
-        _update_shifter_touch(pos)
-        return
     if steer_mode == 1 and pos.distance_to(wheel_center) < wheel_r * 1.15:
         owned[idx] = "wheel"
         wheel_held = idx
@@ -220,7 +219,7 @@ func _begin_touch(idx: int, pos: Vector2) -> void:
     if steer_mode == 0:
         keys += ["left", "right"]
     for k in keys:
-        if (rects[k] as Rect2).grow(10.0).has_point(pos):
+        if (rects[k] as Rect2).grow(8.0).has_point(pos):
             owned[idx] = "ctrl"
             return
     owned[idx] = "camera"
@@ -229,9 +228,9 @@ func _process(dt: float) -> void:
     _layout()
     if traffic == null:
         traffic = get_tree().get_first_node_in_group("traffic_mgr")
-    shifter_pop = maxf(shifter_pop - dt, 0.0)
+    paddle_flash["up"] = maxf(float(paddle_flash["up"]) - dt, 0.0)
+    paddle_flash["dn"] = maxf(float(paddle_flash["dn"]) - dt, 0.0)
 
-    # Real FPS measurement over ~0.5 s
     _fps_frames += 1
     var now: int = Time.get_ticks_usec()
     if _fps_t0 == 0:
@@ -248,7 +247,7 @@ func _process(dt: float) -> void:
             continue
         var p: Vector2 = touches[idx]
         for k in pressed.keys():
-            if (rects[k] as Rect2).grow(10.0).has_point(p):
+            if (rects[k] as Rect2).grow(8.0).has_point(p):
                 pressed[k] = true
 
     var gas: bool = pressed["gas"] or Input.is_physical_key_pressed(KEY_W) or Input.is_physical_key_pressed(KEY_UP)
@@ -271,31 +270,27 @@ func _process(dt: float) -> void:
 
     var prev_gp := gas_press
     var prev_bp := brake_press
-    gas_press = move_toward(gas_press, 1.0 if gas else 0.0, 20.0 * dt)
-    brake_press = move_toward(brake_press, 1.0 if brk else 0.0, 20.0 * dt)
+    gas_press = move_toward(gas_press, 1.0 if gas else 0.0, 22.0 * dt)
+    brake_press = move_toward(brake_press, 1.0 if brk else 0.0, 22.0 * dt)
 
-    var target_idx := float(_gear_to_idx(int(car.gear)))
-    var prev_si := shifter_idx
-    if shifter_held == -1:
-        shifter_idx = move_toward(shifter_idx, target_idx, 26.0 * dt)
-    else:
-        # Clamp visually if reverse lockout holds the gearbox at Neutral
-        if int(car.gear) == 0 and shifter_idx > 6.35 and float(car.speed) >= 4.0:
-            shifter_idx = 6.2
-
-    var anim_active := (wheel_held != -1) or (shifter_held != -1) or (absf(gas_press - prev_gp) > 0.001) or (absf(brake_press - prev_bp) > 0.001) or (absf(shifter_idx - prev_si) > 0.001)
+    var animating := (wheel_held != -1) or (absf(gas_press - prev_gp) > 0.002) or (absf(brake_press - prev_bp) > 0.002)
     _redraw_acc += dt
-    if anim_active or _redraw_acc >= 0.033:
+    if animating or _redraw_acc >= 0.033:
         _redraw_acc = 0.0
         queue_redraw()
 
 # ---------- drawing ----------
 
-func _pill(r: Rect2, label: String, down: bool, fs: int) -> void:
-    sb.bg_color = Color(1.0, 0.68, 0.30, 0.62) if down else Color(0.05, 0.05, 0.09, 0.62)
-    sb.border_color = Color(1.0, 1.0, 1.0, 0.55 if down else 0.28)
+func _panel(r: Rect2, accent: Color = COL_BORDER, bg: Color = COL_BG, radius: int = 12) -> void:
+    sb.set_corner_radius_all(radius)
+    sb.bg_color = bg
+    sb.border_color = accent
     draw_style_box(sb, r)
-    draw_string(ThemeDB.fallback_font, Vector2(r.position.x, r.get_center().y + fs * 0.36), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, fs, Color(1, 1, 1, 0.96))
+
+func _pill(r: Rect2, label: String, active: bool, fs: int, accent: Color = COL_CYAN) -> void:
+    _panel(r, Color(accent.r, accent.g, accent.b, 0.72) if active else COL_BORDER, COL_BG_HI if active else COL_BG, 10)
+    var tc := Color(1, 1, 1, 0.96) if not active else Color(1, 1, 1, 1.0)
+    draw_string(ThemeDB.fallback_font, Vector2(r.position.x, r.get_center().y + float(fs) * 0.35), label, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, fs, tc)
 
 func _draw_gauge() -> void:
     var font := ThemeDB.fallback_font
@@ -304,152 +299,112 @@ func _draw_gauge() -> void:
     var kmh: float = absf(car.speed) * 3.6
     var rpm_val: float = car.rpm
     var rpm_frac := clampf(rpm_val / 7500.0, 0.0, 1.0)
-    draw_circle(c, rad * 1.14, Color(0.04, 0.04, 0.08, 0.65))
-    draw_arc(c, rad * 1.13, 0.0, TAU, 48, Color(1, 1, 1, 0.16), 2.0, true)
+    draw_circle(c, rad * 1.15, COL_BG)
+    draw_arc(c, rad * 1.14, 0.0, TAU, 36, COL_BORDER, 1.5, true)
+
     var a0 := deg_to_rad(135.0)
     var a1 := deg_to_rad(405.0)
     var red_a0 := a0 + (a1 - a0) * (6500.0 / 7500.0)
-    draw_arc(c, rad, a0, a1, 36, Color(1, 1, 1, 0.14), 10.0, true)
-    draw_arc(c, rad, red_a0, a1, 8, Color(1.0, 0.22, 0.18, 0.45), 10.0, true)
-    var col := Color(1.0, 0.25, 0.20) if rpm_val >= 6500.0 else Color.from_hsv(lerpf(0.52, 0.08, rpm_frac), 0.78, 1.0)
+    draw_arc(c, rad, a0, a1, 28, Color(1, 1, 1, 0.14), 8.0, true)
+    draw_arc(c, rad, red_a0, a1, 8, Color(COL_RED.r, COL_RED.g, COL_RED.b, 0.45), 8.0, true)
+    var col := COL_RED if rpm_val >= 6500.0 else COL_CYAN.lerp(COL_GOLD, rpm_frac)
     if rpm_frac > 0.005:
-        draw_arc(c, rad, a0, a0 + (a1 - a0) * rpm_frac, 28, col, 10.0, true)
+        draw_arc(c, rad, a0, a0 + (a1 - a0) * rpm_frac, 24, col, 8.0, true)
     var tip := a0 + (a1 - a0) * rpm_frac
-    draw_circle(c + Vector2(cos(tip), sin(tip)) * rad, 7.5, col)
+    draw_circle(c + Vector2(cos(tip), sin(tip)) * rad, 6.0, col)
     for i in range(9):
         var a := a0 + (a1 - a0) * float(i) / 8.0
         var d := Vector2(cos(a), sin(a))
-        draw_line(c + d * rad * 0.76, c + d * rad * 0.86, Color(1, 1, 1, 0.35), 2.0)
+        draw_line(c + d * rad * 0.78, c + d * rad * 0.87, Color(1, 1, 1, 0.32), 1.5)
 
-    var g_str: String = car.gear_label()
-    var g_col := Color(1.0, 0.82, 0.25) if car.gear == 0 else (Color(1.0, 0.35, 0.25) if car.at_limiter else Color(1.0, 1.0, 1.0, 0.92))
-    draw_string(font, c + Vector2(-rad, -rad * 0.24), "GEAR " + g_str, HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 19, g_col)
-    if (car.at_limiter or (car.gear >= 1 and car.gear < 6 and rpm_val >= 6600.0)):
-        draw_string(font, c + Vector2(-rad, -rad * 0.48), "SHIFT!", HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 14, Color(1.0, 0.38, 0.22))
+    var mode_pfx := "D" if (car.auto_gear and int(car.gear) >= 1) else ("" if int(car.gear) <= 0 else "M")
+    var g_str := mode_pfx + String(car.gear_label())
+    var g_col := COL_GOLD if int(car.gear) == 0 else (COL_RED if (int(car.gear) == -1 or car.at_limiter) else COL_CYAN)
+    draw_string(font, c + Vector2(-rad, -rad * 0.24), g_str, HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 20, g_col)
+    if not car.auto_gear and (car.at_limiter or (int(car.gear) >= 1 and int(car.gear) < 6 and rpm_val >= 6600.0)):
+        draw_string(font, c + Vector2(-rad, -rad * 0.50), "SHIFT!", HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 13, COL_RED)
     draw_string(font, c + Vector2(-rad, rad * 0.34), str(int(kmh)), HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, int(rad * 0.56), Color(1, 1, 1, 0.98))
-    draw_string(font, c + Vector2(-rad, rad * 0.58), "KM/H", HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 16, Color(1, 1, 1, 0.62))
+    draw_string(font, c + Vector2(-rad, rad * 0.58), "KM/H", HORIZONTAL_ALIGNMENT_CENTER, rad * 2.0, 14, Color(1, 1, 1, 0.62))
+
+func _draw_topbar() -> void:
+    var font := ThemeDB.fallback_font
+    var r: Rect2 = rects["topbar"]
+    _panel(r, COL_BORDER, COL_BG, 12)
+    var cy := r.get_center().y
+    var x0 := r.position.x
+    var w := r.size.x
+
+    # Score + Combo (left 36%)
+    var sc_txt := "SCORE " + (str(traffic.score) if traffic != null else "0")
+    if traffic != null and int(traffic.combo) > 1:
+        sc_txt += " x" + str(traffic.combo)
+    draw_string(font, Vector2(x0 + 10.0, cy + 6.0), sc_txt, HORIZONTAL_ALIGNMENT_CENTER, w * 0.36 - 10.0, 17, COL_GOLD)
+
+    # Divider 1
+    var d1x := x0 + w * 0.36
+    draw_line(Vector2(d1x, r.position.y + 8.0), Vector2(d1x, r.end.y - 8.0), COL_BORDER, 1.0)
+
+    # Best Score (middle 26%)
+    var best_txt := "BEST " + (str(traffic.best_score) if traffic != null else "0")
+    draw_string(font, Vector2(d1x, cy + 5.0), best_txt, HORIZONTAL_ALIGNMENT_CENTER, w * 0.26, 15, Color(1, 1, 1, 0.80))
+
+    # Divider 2
+    var d2x := x0 + w * 0.62
+    draw_line(Vector2(d2x, r.position.y + 8.0), Vector2(d2x, r.end.y - 8.0), COL_BORDER, 1.0)
+
+    # FPS + GFX tap toggle (right 38%)
+    var fcol := COL_GREEN if fps >= 55 else (COL_GOLD if fps >= 30 else COL_RED)
+    var qshort := quality_label.replace("AUTO ", "A·").replace("MEDIUM", "MED")
+    draw_string(font, Vector2(d2x + 4.0, cy + 5.0), str(fps) + " FPS · " + qshort, HORIZONTAL_ALIGNMENT_CENTER, w * 0.38 - 10.0, 14, fcol)
 
 func _draw_wheel() -> void:
     var c := wheel_center
     var r := wheel_r
-    draw_circle(c, r * 1.05, Color(0.04, 0.04, 0.08, 0.42))
+    draw_circle(c, r * 1.05, Color(0.04, 0.05, 0.08, 0.44))
     draw_set_transform(c, wheel_angle, Vector2.ONE)
-    var rim := Color(1, 1, 1, 0.68 if wheel_held != -1 else 0.38)
-    draw_arc(Vector2.ZERO, r * 0.88, 0.0, TAU, 36, rim, 14.0, true)
-    draw_arc(Vector2.ZERO, r * 0.88, deg_to_rad(-100.0), deg_to_rad(-80.0), 6, Color(1, 0.58, 0.22, 0.95), 14.0, true)
-    draw_line(Vector2(-r * 0.88, 0.0), Vector2(-r * 0.2, 0.0), rim, 10.0, true)
-    draw_line(Vector2(r * 0.88, 0.0), Vector2(r * 0.2, 0.0), rim, 10.0, true)
-    draw_line(Vector2(0.0, r * 0.88), Vector2(0.0, r * 0.2), rim, 10.0, true)
+    var rim := Color(1, 1, 1, 0.72 if wheel_held != -1 else 0.40)
+    draw_arc(Vector2.ZERO, r * 0.88, 0.0, TAU, 32, rim, 13.0, true)
+    draw_arc(Vector2.ZERO, r * 0.88, deg_to_rad(-100.0), deg_to_rad(-80.0), 6, COL_GOLD, 13.0, true)
+    draw_line(Vector2(-r * 0.88, 0.0), Vector2(-r * 0.2, 0.0), rim, 9.0, true)
+    draw_line(Vector2(r * 0.88, 0.0), Vector2(r * 0.2, 0.0), rim, 9.0, true)
+    draw_line(Vector2(0.0, r * 0.88), Vector2(0.0, r * 0.2), rim, 9.0, true)
     draw_circle(Vector2.ZERO, r * 0.2, Color(1, 1, 1, 0.32))
     draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
-func _draw_score_and_fps() -> void:
-    var font := ThemeDB.fallback_font
-    var sr: Rect2 = rects["score"]
-    sb.bg_color = Color(0.05, 0.05, 0.09, 0.66)
-    sb.border_color = Color(1.0, 0.78, 0.32, 0.48)
-    draw_style_box(sb, sr)
-    if traffic != null:
-        var sc_str := "SCORE " + str(traffic.score)
-        if int(traffic.combo) > 1:
-            sc_str += "  x" + str(traffic.combo)
-        draw_string(font, Vector2(sr.position.x + 12.0, sr.get_center().y + 7.0), sc_str, HORIZONTAL_ALIGNMENT_LEFT, sr.size.x * 0.62, 18, Color(1.0, 0.92, 0.45))
-        draw_string(font, Vector2(sr.position.x, sr.get_center().y + 6.0), "BEST " + str(traffic.best_score) + "  ", HORIZONTAL_ALIGNMENT_RIGHT, sr.size.x - 8.0, 14, Color(1, 1, 1, 0.72))
-    else:
-        draw_string(font, Vector2(sr.position.x, sr.get_center().y + 6.0), "SCORE 0", HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 18, Color(1.0, 0.92, 0.45))
-
-    var fr: Rect2 = rects["fps"]
-    var fcol := Color(0.42, 1.0, 0.55) if fps >= 55 else (Color(1.0, 0.84, 0.28) if fps >= 30 else Color(1.0, 0.38, 0.34))
-    sb.bg_color = Color(0.05, 0.05, 0.09, 0.62)
-    sb.border_color = Color(1, 1, 1, 0.30)
-    draw_style_box(sb, fr)
-    draw_string(font, Vector2(fr.position.x + 12.0, fr.get_center().y + 6.0), "FPS " + str(fps), HORIZONTAL_ALIGNMENT_LEFT, fr.size.x * 0.44, 17, fcol)
-    draw_string(font, Vector2(fr.position.x, fr.get_center().y + 5.0), "GFX: " + quality_label + "  ", HORIZONTAL_ALIGNMENT_RIGHT, fr.size.x - 8.0, 14, Color(1, 1, 1, 0.78))
-
-func _draw_pedal(r: Rect2, tex: Texture2D, press_t: float, glow_col: Color, label: String) -> void:
-    # Subtle drop shadow underneath pedal that tightens as pedal is pushed down
-    var shadow_off := Vector2(3.0, 8.0) * (1.0 - press_t * 0.75)
-    var shadow_rect := Rect2(r.position + shadow_off, r.size)
-    draw_texture_rect(tex, shadow_rect, false, Color(0.0, 0.0, 0.0, 0.45))
-
-    # Press animation: compress slightly and translate downward along pedal travel
+func _draw_pedal(r: Rect2, tex: Texture2D, press_t: float, led_col: Color) -> void:
     var scale := 1.0 - press_t * 0.085
-    var c := r.get_center() + Vector2(0.0, press_t * 7.0)
+    var c := r.get_center() + Vector2(0.0, press_t * 6.0)
     var sz := r.size * scale
     var dr := Rect2(c - sz * 0.5, sz)
-    var tint := Color(1.0, 1.0, 1.0, 0.94).lerp(glow_col, press_t * 0.65)
+    draw_texture_rect(tex, Rect2(r.position + Vector2(2.0, 6.0) * (1.0 - press_t * 0.7), r.size), false, Color(0, 0, 0, 0.45))
+    var tint := Color(1.0, 1.0, 1.0, 0.96).lerp(Color(1.0 + led_col.r * 0.16, 1.0 + led_col.g * 0.16, 1.0 + led_col.b * 0.16, 1.0), press_t * 0.65)
     draw_texture_rect(tex, dr, false, tint)
+    # Crisp bottom LED bar showing live press intensity without covering artwork
+    var bar_w := dr.size.x * 0.56
+    var bar_r := Rect2(c.x - bar_w * 0.5, dr.end.y + 4.0, bar_w, 3.5)
+    draw_rect(bar_r, Color(led_col.r, led_col.g, led_col.b, 0.28 + 0.72 * press_t))
 
-    if press_t > 0.05:
-        draw_rect(dr.grow(2.0), Color(glow_col.r, glow_col.g, glow_col.b, 0.30 * press_t), false, 2.5)
-
+func _draw_gear_module() -> void:
     var font := ThemeDB.fallback_font
-    var ty := dr.end.y - 10.0
-    draw_string(font, Vector2(dr.position.x + 1.0, ty + 1.0), label, HORIZONTAL_ALIGNMENT_CENTER, dr.size.x, 14, Color(0, 0, 0, 0.85))
-    draw_string(font, Vector2(dr.position.x, ty), label, HORIZONTAL_ALIGNMENT_CENTER, dr.size.x, 14, Color(1.0, 1.0, 1.0, 0.78 + 0.22 * press_t))
-
-func _draw_shifter() -> void:
-    var r: Rect2 = rects["shifter"]
-    var font := ThemeDB.fallback_font
-    var held := shifter_held != -1
-
-    # Metallic housing plate
-    sb.bg_color = Color(0.05, 0.05, 0.09, 0.78)
-    sb.border_color = Color(0.95, 0.38, 0.28, 0.85) if held else Color(1.0, 1.0, 1.0, 0.34)
-    draw_style_box(sb, r)
-
-    var b := _shifter_slot_bounds(r)
-    var y0: float = b[0]
-    var span: float = b[1]
-    var step := span / float(SHIFTER_GEARS.size() - 1)
-    var track_x := r.position.x + r.size.x * 0.66
-    var active_g: int = int(car.gear)
-    var active_i := _gear_to_idx(active_g)
-
-    # Vertical recessed gate channel
-    var gate_w := 10.0
-    var gate_rect := Rect2(track_x - gate_w * 0.5, y0 - 8.0, gate_w, span + 16.0)
-    draw_rect(gate_rect, Color(0.01, 0.01, 0.02, 0.92))
-    draw_rect(gate_rect, Color(0.55, 0.58, 0.65, 0.35), false, 1.5)
-
-    # Gear notch ticks + labels
-    for i in range(SHIFTER_GEARS.size()):
-        var ny := y0 + step * float(i)
-        var g_val: int = int(SHIFTER_GEARS[i])
-        var is_cur := (g_val == active_g)
-        var tcol := Color(0.45, 0.48, 0.56, 0.70)
-        if g_val == 0:
-            tcol = Color(0.95, 0.78, 0.28, 0.92 if is_cur else 0.65)
-        elif g_val == -1:
-            tcol = Color(1.0, 0.34, 0.30, 0.95 if is_cur else 0.65)
-        elif is_cur:
-            tcol = Color(0.42, 0.95, 1.0, 1.0)
-        elif (car.at_limiter or float(car.rpm) >= 6600.0) and active_g >= 1 and active_g < 6 and i == active_i - 1:
-            tcol = Color(1.0, 0.45, 0.22, 0.95)
-
-        draw_line(Vector2(track_x - 16.0, ny), Vector2(track_x + 11.0, ny), tcol if is_cur else Color(1, 1, 1, 0.28), 3.0 if is_cur else 1.5)
-        var lbl_str: String = String(SHIFTER_LABELS[i])
-        var fs := 17 if is_cur else 13
-        draw_string(font, Vector2(r.position.x + 6.0, ny + float(fs) * 0.36), lbl_str, HORIZONTAL_ALIGNMENT_CENTER, track_x - r.position.x - 24.0, fs, tcol)
-
-    # Chrome linkage rod + leather/chrome shift knob sprite at smooth handle position
-    var knob_y := y0 + step * shifter_idx
-    var rod_top := Vector2(track_x, knob_y)
-    var rod_bot := Vector2(track_x, clampf(knob_y + 22.0, y0, y0 + span + 8.0))
-    draw_line(rod_top, rod_bot, Color(0.75, 0.78, 0.85, 0.85), 6.0, true)
-
-    var kw := u * 0.48 * (1.0 + 0.06 * (1.0 if held else 0.0) + shifter_pop * 0.45)
-    var kh := kw * (256.0 / 183.0)
-    var kc := Vector2(track_x, clampf(knob_y - kh * 0.05, r.position.y + kh * 0.48, r.end.y - kh * 0.48))
-    var krect := Rect2(kc - Vector2(kw * 0.5, kh * 0.5), Vector2(kw, kh))
-    draw_texture_rect(TEX_KNOB, Rect2(krect.position + Vector2(3.0, 6.0), krect.size), false, Color(0, 0, 0, 0.48))
-    draw_texture_rect(TEX_KNOB, krect, false, Color(1, 1, 1, 0.98))
-
-    # Active gear etched on top cap of shift knob
-    var cap_y := krect.position.y + krect.size.y * 0.26
+    var hr: Rect2 = rects["gear_hdr"]
+    var dn_r: Rect2 = rects["gear_dn"]
+    var up_r: Rect2 = rects["gear_up"]
+    var g_val: int = int(car.gear)
     var g_lbl: String = car.gear_label()
-    var g_col := Color(1.0, 0.84, 0.28) if active_g == 0 else (Color(1.0, 0.34, 0.28) if active_g == -1 else Color(0.95, 0.98, 1.0))
-    draw_string(font, Vector2(krect.position.x, cap_y), g_lbl, HORIZONTAL_ALIGNMENT_CENTER, krect.size.x, 15, g_col)
+
+    if car.auto_gear:
+        _panel(hr, COL_CYAN, COL_BG, 9)
+        var hdr_txt := "AUTO · " + ("REVERSE" if g_val == -1 else ("DRIVE " + g_lbl))
+        draw_string(font, Vector2(hr.position.x, hr.get_center().y + 5.0), hdr_txt, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 14, COL_CYAN)
+        _pill(dn_r, "R", g_val == -1, 22, COL_RED)
+        _pill(up_r, "D", g_val >= 1, 22, COL_CYAN)
+    else:
+        var shift_alert := car.at_limiter or (g_val >= 1 and g_val < 6 and float(car.rpm) >= 6600.0)
+        var hdr_col := COL_RED if (g_val == -1 or car.at_limiter) else (COL_GOLD if g_val == 0 else COL_CYAN)
+        _panel(hr, hdr_col, COL_BG, 9)
+        draw_string(font, Vector2(hr.position.x, hr.get_center().y + 6.0), "MANUAL · GEAR " + g_lbl, HORIZONTAL_ALIGNMENT_CENTER, hr.size.x, 15, hdr_col)
+        _pill(dn_r, "-  DN", float(paddle_flash["dn"]) > 0.0, 19, COL_GOLD)
+        _pill(up_r, "+  UP", float(paddle_flash["up"]) > 0.0 or shift_alert, 19, COL_RED if shift_alert else COL_GREEN)
 
 func _draw() -> void:
     _layout()
@@ -458,43 +413,43 @@ func _draw() -> void:
     if not skip_vig:
         draw_texture_rect(vignette, Rect2(Vector2.ZERO, s), false)
     _draw_gauge()
-    _draw_score_and_fps()
+    _draw_topbar()
 
-    _pill(rects["cam"], "CAM: " + cam_name, false, 18)
-    _pill(rects["steer"], "STEER: " + ("WHEEL" if steer_mode == 1 else "BTN"), false, 18)
-    _pill(rects["flip"], "FLIP CAR", false, 18)
-    _pill(rects["reset"], "RESET", false, 18)
+    _pill(rects["cam"], "CAM: " + cam_name, false, 15)
+    _pill(rects["gear_mode"], "GEAR: " + ("AUTO" if car.auto_gear else "MANUAL"), car.auto_gear, 15, COL_CYAN)
+    _pill(rects["steer"], "STEER: " + ("WHEEL" if steer_mode == 1 else "BTN"), false, 15)
+    _pill(rects["flip"], "FLIP CAR", false, 15)
+    _pill(rects["reset"], "RESET", false, 15, COL_RED)
 
     if steer_mode == 1:
         _draw_wheel()
     else:
         for k in ["left", "right"]:
             var r: Rect2 = rects[k]
-            sb.bg_color = Color(1.0, 0.7, 0.35, 0.55) if pressed[k] else Color(0.05, 0.05, 0.09, 0.58)
-            sb.border_color = Color(1, 1, 1, 0.35)
-            draw_style_box(sb, r)
+            _panel(r, COL_CYAN if pressed[k] else COL_BORDER, COL_BG_HI if pressed[k] else COL_BG, 14)
             var c := r.get_center()
             var w := r.size.x
             var sign_x := -1.0 if k == "left" else 1.0
             draw_colored_polygon(PackedVector2Array([
-                c + Vector2(-sign_x * w * 0.2, 0.0),
+                c + Vector2(-sign_x * w * 0.20, 0.0),
                 c + Vector2(sign_x * w * 0.14, -w * 0.22),
-                c + Vector2(sign_x * w * 0.14, w * 0.22)]), Color(1, 1, 1, 0.88))
+                c + Vector2(sign_x * w * 0.14, w * 0.22)]), Color(1, 1, 1, 0.94 if pressed[k] else 0.78))
 
-    _draw_shifter()
-    _draw_pedal(rects["brake"], TEX_BRAKE, brake_press, Color(1.18, 0.82, 0.82, 1.0), "BRAKE")
-    _draw_pedal(rects["gas"], TEX_GAS, gas_press, Color(0.95, 1.16, 0.98, 1.0), "GAS")
+    _draw_gear_module()
+    _draw_pedal(rects["brake"], TEX_BRAKE, brake_press, COL_RED)
+    _draw_pedal(rects["gas"], TEX_GAS, gas_press, COL_GREEN)
 
     var font := ThemeDB.fallback_font
     if traffic != null and float(traffic.popup_timer) > 0.0:
         var pa := clampf(float(traffic.popup_timer) / 0.4, 0.0, 1.0)
         var pcol: Color = traffic.popup_color
         pcol.a = pa
-        draw_string(font, Vector2(0, s.y * 0.30), String(traffic.popup_text), HORIZONTAL_ALIGNMENT_CENTER, s.x, 30, pcol)
+        draw_string(font, Vector2(0, s.y * 0.28), String(traffic.popup_text), HORIZONTAL_ALIGNMENT_CENTER, s.x, 30, pcol)
 
     var t := Time.get_ticks_msec() / 1000.0
     var hint_a := clampf(1.0 - (t - 6.0) / 2.0, 0.0, 1.0)
     if hint_a > 0.0:
-        draw_string(font, Vector2(0, s.y * 0.22), "Slide Gear Handle to Shift  |  Pass Same-Direction Traffic to Score!", HORIZONTAL_ALIGNMENT_CENTER, s.x, 22, Color(1, 1, 1, 0.82 * hint_a))
+        var h_txt := "AUTO / MANUAL toggle at top right  |  Overtake traffic cleanly to score!"
+        draw_string(font, Vector2(0, s.y * 0.20), h_txt, HORIZONTAL_ALIGNMENT_CENTER, s.x, 20, Color(1, 1, 1, 0.85 * hint_a))
     if not car.model_found:
         draw_multiline_string(font, Vector2(0, s.y * 0.34), "No car model found.\nPut car.glb in res://assets/car/  (see README.txt)", HORIZONTAL_ALIGNMENT_CENTER, s.x, 28, -1, Color(1, 0.8, 0.4))
