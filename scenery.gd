@@ -203,7 +203,7 @@ func _inline_shader_mat(code: String) -> ShaderMaterial:
 	sm.set_shader_parameter("noise_fine", noises[1])
 	return sm
 
-func _multi(mesh: Mesh, count: int, mat: Material, shadow: bool, colors: bool, span: float = L_WRAP) -> MultiMeshInstance3D:
+func _multi(mesh: Mesh, count: int, mat: Material, shadow: bool, colors: bool, span: float = L_WRAP, vis_end: float = 0.0) -> MultiMeshInstance3D:
 	var mm := MultiMesh.new()
 	mm.transform_format = MultiMesh.TRANSFORM_3D
 	mm.use_colors = colors
@@ -215,6 +215,9 @@ func _multi(mesh: Mesh, count: int, mat: Material, shadow: bool, colors: bool, s
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if shadow else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	mi.physics_interpolation_mode = Node.PHYSICS_INTERPOLATION_MODE_OFF
+	if vis_end > 0.0:
+		mi.visibility_range_end = vis_end
+		mi.visibility_range_fade_mode = GeometryInstance3D.VISIBILITY_RANGE_FADE_DISABLED
 	visual_root.add_child(mi)
 	return mi
 
@@ -307,8 +310,8 @@ void fragment() {
 	mat_edge_eye.emission_energy_multiplier = 1.4
 	mat_edge_eye.roughness = 0.25
 
-	mm_eye_lane = _multi(eye_mesh, EYE_SLOTS * 2, mat_lane_eye, false, false, L_EYE)
-	mm_eye_edge = _multi(eye_mesh, EYE_SLOTS * 2, mat_edge_eye, false, false, L_EYE)
+	mm_eye_lane = _multi(eye_mesh, EYE_SLOTS * 2, mat_lane_eye, false, false, L_EYE, 175.0)
+	mm_eye_edge = _multi(eye_mesh, EYE_SLOTS * 2, mat_edge_eye, false, false, L_EYE, 175.0)
 
 	var basis_id := Basis.IDENTITY
 	for j in range(EYE_SLOTS):
@@ -394,8 +397,8 @@ func _build_barriers() -> void:
 	bref_mat.emission_energy_multiplier = 1.8
 	bref_mat.roughness = 0.25
 
-	mm_bref_r = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false)
-	mm_bref_l = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false)
+	mm_bref_r = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false, L_WRAP, 210.0)
+	mm_bref_l = _multi(bref_mesh, REFLECTOR_SLOTS, bref_mat, false, false, L_WRAP, 210.0)
 
 	var basis_id := Basis.IDENTITY
 	var basis_flip := Basis(Vector3.UP, PI)
@@ -465,39 +468,67 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 
 	return st.commit()
 
-# ---------- lush smooth trees + baked ground AO shadow discs ----------
+# ---------- Minecraft-style blocky voxel trees (face-culled + batched MultiMesh) ----------
+
+func _make_voxel_tex(is_bark: bool) -> ImageTexture:
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 4421 if is_bark else 7793
+	for y in range(16):
+		for x in range(16):
+			var v := 0.88
+			if is_bark:
+				# Vertical Minecraft log bark grain
+				var col_var := rng.randf_range(0.76, 1.0) if (x % 3 == 0 or rng.randf() < 0.35) else rng.randf_range(0.86, 1.0)
+				if y % 4 == 0 and x % 2 == 1:
+					col_var *= 0.90
+				v = col_var
+			else:
+				# Crisp Minecraft pixel-art mottled leaf texture
+				var checker := ((x + y * 2) % 3 == 0)
+				v = rng.randf_range(0.72, 0.90) if checker else rng.randf_range(0.84, 1.0)
+				if rng.randf() < 0.14:
+					v *= 0.72
+			img.set_pixel(x, y, Color(v, v, v, 1.0))
+	return ImageTexture.create_from_image(img)
 
 func _build_trees_meshes() -> void:
 	trunk_mat = StandardMaterial3D.new()
 	trunk_mat.vertex_color_use_as_albedo = true
-	trunk_mat.roughness = 0.94
+	trunk_mat.albedo_texture = _make_voxel_tex(true)
+	trunk_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	trunk_mat.roughness = 0.96
+	trunk_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
 	leaf_mat = StandardMaterial3D.new()
 	leaf_mat.vertex_color_use_as_albedo = true
-	leaf_mat.roughness = 0.88
-	leaf_mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
+	leaf_mat.albedo_texture = _make_voxel_tex(false)
+	leaf_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	leaf_mat.roughness = 0.92
+	leaf_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
 
 	var shadow_mat := StandardMaterial3D.new()
 	shadow_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	shadow_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	shadow_mat.albedo_texture = _make_soft_shadow_tex()
-	shadow_mat.albedo_color = Color(0.06, 0.08, 0.04, 0.52)
+	shadow_mat.albedo_color = Color(0.06, 0.08, 0.04, 0.50)
 
 	var shadow_quad := PlaneMesh.new()
 	shadow_quad.size = Vector2(4.2, 4.2)
 
-	var pine_trunk_mesh := _make_trunk_mesh(false)
-	var pine_leaf_mesh := _make_pine_canopy_mesh()
-	var oak_trunk_mesh := _make_trunk_mesh(true)
-	var oak_leaf_mesh := _make_oak_canopy_mesh()
+	var pine_trunk_mesh := _make_minecraft_spruce_trunk()
+	var pine_leaf_mesh := _make_minecraft_spruce_canopy()
+	var oak_trunk_mesh := _make_minecraft_oak_trunk()
+	var oak_leaf_mesh := _make_minecraft_oak_canopy()
 
-	mm_pine_trunk = _multi(pine_trunk_mesh, PINE_SLOTS, trunk_mat, true, true)
+	# Trunks skip shadow pass (canopy already casts shadow, cutting tree shadow draw calls in half)
+	mm_pine_trunk = _multi(pine_trunk_mesh, PINE_SLOTS, trunk_mat, false, true)
 	mm_pine_leaf = _multi(pine_leaf_mesh, PINE_SLOTS, leaf_mat, true, true)
-	mm_pine_shadow = _multi(shadow_quad, PINE_SLOTS, shadow_mat, false, false)
+	mm_pine_shadow = _multi(shadow_quad, PINE_SLOTS, shadow_mat, false, false, L_WRAP, 240.0)
 
-	mm_oak_trunk = _multi(oak_trunk_mesh, OAK_SLOTS, trunk_mat, true, true)
+	mm_oak_trunk = _multi(oak_trunk_mesh, OAK_SLOTS, trunk_mat, false, true)
 	mm_oak_leaf = _multi(oak_leaf_mesh, OAK_SLOTS, leaf_mat, true, true)
-	mm_oak_shadow = _multi(shadow_quad, OAK_SLOTS, shadow_mat, false, false)
+	mm_oak_shadow = _multi(shadow_quad, OAK_SLOTS, shadow_mat, false, false, L_WRAP, 240.0)
 
 
 func _build_trees_instances() -> void:
@@ -505,18 +536,18 @@ func _build_trees_instances() -> void:
 	rng.seed = 20261202
 
 	var pine_palette: Array[Color] = [
-		Color(0.22, 0.44, 0.22),
-		Color(0.18, 0.37, 0.20),
-		Color(0.26, 0.48, 0.21),
-		Color(0.20, 0.40, 0.26),
+		Color(0.20, 0.44, 0.22),
+		Color(0.16, 0.36, 0.20),
+		Color(0.24, 0.48, 0.21),
+		Color(0.19, 0.39, 0.26),
 	]
 	var oak_palette: Array[Color] = [
-		Color(0.26, 0.47, 0.18),
-		Color(0.36, 0.49, 0.16),
-		Color(0.72, 0.40, 0.14),
-		Color(0.80, 0.56, 0.16),
-		Color(0.62, 0.28, 0.14),
-		Color(0.30, 0.44, 0.22),
+		Color(0.26, 0.50, 0.18),
+		Color(0.35, 0.52, 0.16),
+		Color(0.76, 0.42, 0.14),
+		Color(0.84, 0.58, 0.16),
+		Color(0.65, 0.28, 0.14),
+		Color(0.29, 0.46, 0.22),
 	]
 
 	var pine_per := PINE_SLOTS / 2
@@ -527,9 +558,10 @@ func _build_trees_instances() -> void:
 		pine_s.append(base_s + rng.randf_range(-2.5, 2.5))
 		var dist := 9.4 + pow(rng.randf(), 1.55) * 32.0
 		pine_x.append(side * dist)
-		var sc := rng.randf_range(0.9, 1.55)
+		var sc := rng.randf_range(0.9, 1.50)
 		pine_sc.append(sc)
-		pine_yaw.append(rng.randf() * TAU)
+		# Grid-aligned 90-deg rotations look sharpest for Minecraft blocky trees
+		pine_yaw.append(float(rng.randi() % 4) * (PI * 0.5))
 		pine_viz_wz.append(1e9)
 		mm_pine_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_pine_leaf.multimesh.set_instance_color(j, pine_palette[rng.randi() % pine_palette.size()])
@@ -542,9 +574,9 @@ func _build_trees_instances() -> void:
 		oak_s.append(base_s + rng.randf_range(-2.5, 2.5))
 		var dist := 9.6 + pow(rng.randf(), 1.45) * 28.0
 		oak_x.append(side * dist)
-		var sc := rng.randf_range(0.85, 1.45)
+		var sc := rng.randf_range(0.85, 1.40)
 		oak_sc.append(sc)
-		oak_yaw.append(rng.randf() * TAU)
+		oak_yaw.append(float(rng.randi() % 4) * (PI * 0.5))
 		oak_viz_wz.append(1e9)
 		mm_oak_trunk.multimesh.set_instance_color(j, Color(0.95, 0.90, 0.86))
 		mm_oak_leaf.multimesh.set_instance_color(j, oak_palette[rng.randi() % oak_palette.size()])
@@ -562,182 +594,116 @@ func _make_soft_shadow_tex() -> GradientTexture2D:
 	t.height = 64
 	return t
 
-func _make_trunk_mesh(with_branches: bool) -> ArrayMesh:
+func _build_voxel_mesh(cells: Dictionary, block_sz: float, is_trunk: bool) -> ArrayMesh:
 	var st := SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var segs := 8
-	var rings: Array[Dictionary] = [
-		{"y": 0.0, "r": 0.50, "off": Vector2.ZERO, "flute": 0.12, "col": Color(0.22, 0.14, 0.09)},
-		{"y": 0.45, "r": 0.32, "off": Vector2(0.02, 0.01), "flute": 0.04, "col": Color(0.32, 0.21, 0.13)},
-		{"y": 1.35, "r": 0.25, "off": Vector2(0.05, -0.02), "flute": 0.02, "col": Color(0.38, 0.25, 0.15)},
-		{"y": 2.30, "r": 0.19, "off": Vector2(0.01, 0.03), "flute": 0.0, "col": Color(0.35, 0.23, 0.14)},
-		{"y": 3.10, "r": 0.11, "off": Vector2(-0.02, 0.02), "flute": 0.0, "col": Color(0.28, 0.19, 0.12)},
+	var half := block_sz * 0.5
+	var uv0 := Vector2(0.0, 0.0)
+	var uv1 := Vector2(1.0, 0.0)
+	var uv2 := Vector2(1.0, 1.0)
+	var uv3 := Vector2(0.0, 1.0)
+
+	var faces: Array[Dictionary] = [
+		{"dir": Vector3i(0, 1, 0),  "n": Vector3.UP,      "shade": 1.00, "v": [Vector3(-half, half, -half), Vector3(half, half, -half), Vector3(half, half, half), Vector3(-half, half, half)]},
+		{"dir": Vector3i(0, -1, 0), "n": Vector3.DOWN,    "shade": 0.54, "v": [Vector3(-half, -half, half), Vector3(half, -half, half), Vector3(half, -half, -half), Vector3(-half, -half, -half)]},
+		{"dir": Vector3i(1, 0, 0),  "n": Vector3.RIGHT,   "shade": 0.86, "v": [Vector3(half, -half, -half), Vector3(half, -half, half), Vector3(half, half, half), Vector3(half, half, -half)]},
+		{"dir": Vector3i(-1, 0, 0), "n": Vector3.LEFT,    "shade": 0.78, "v": [Vector3(-half, -half, half), Vector3(-half, -half, -half), Vector3(-half, half, -half), Vector3(-half, half, half)]},
+		{"dir": Vector3i(0, 0, 1),  "n": Vector3.BACK,    "shade": 0.90, "v": [Vector3(half, -half, half), Vector3(-half, -half, half), Vector3(-half, half, half), Vector3(half, half, half)]},
+		{"dir": Vector3i(0, 0, -1), "n": Vector3.FORWARD, "shade": 0.82, "v": [Vector3(-half, -half, -half), Vector3(half, -half, -half), Vector3(half, half, -half), Vector3(-half, half, -half)]},
 	]
 
-	var ring_pts: Array = []
-	for ring in rings:
-		var pts: Array[Vector3] = []
-		var y: float = ring["y"]
-		var r: float = ring["r"]
-		var off: Vector2 = ring["off"]
-		var flute: float = ring["flute"]
-		for i in range(segs):
-			var a := float(i) / float(segs) * TAU
-			var root_bump := flute * maxf(0.0, cos(a * 4.0))
-			var rr := r + root_bump
-			pts.append(Vector3(off.x + cos(a) * rr, y, off.y + sin(a) * rr))
-		ring_pts.append(pts)
-
-	for r_idx in range(rings.size() - 1):
-		var c0: Color = rings[r_idx]["col"]
-		var c1: Color = rings[r_idx + 1]["col"]
-		var lower: Array = ring_pts[r_idx]
-		var upper: Array = ring_pts[r_idx + 1]
-		for i in range(segs):
-			var ni := (i + 1) % segs
-			var a: Vector3 = lower[i]
-			var b: Vector3 = lower[ni]
-			var c: Vector3 = upper[ni]
-			var d: Vector3 = upper[i]
-			var mid := (a + b + c + d) * 0.25
-			var out := Vector3(mid.x, 0.0, mid.z).normalized()
-			_add_tri_smooth(st, a, b, c, out, c0, c0, c1)
-			_add_tri_smooth(st, a, c, d, out, c0, c1, c1)
-
-	if with_branches:
-		var branches: Array[Dictionary] = [
-			{"base": Vector3(0.04, 2.05, 0.0), "tip": Vector3(0.80, 2.90, 0.32), "r0": 0.12, "r1": 0.06},
-			{"base": Vector3(-0.02, 2.25, 0.02), "tip": Vector3(-0.74, 3.00, 0.42), "r0": 0.11, "r1": 0.05},
-			{"base": Vector3(0.0, 2.35, -0.02), "tip": Vector3(-0.14, 3.15, -0.78), "r0": 0.10, "r1": 0.05},
-		]
-		for br in branches:
-			_add_tapered_limb(st, br["base"], br["tip"], br["r0"], br["r1"], 6, Color(0.32, 0.21, 0.13))
+	for key in cells.keys():
+		var c: Vector3i = key
+		var center := Vector3(float(c.x) * block_sz, (float(c.y) + 0.5) * block_sz, float(c.z) * block_sz)
+		var base_col := Color(0.36, 0.24, 0.14) if is_trunk else Color.WHITE
+		var h_ao := clampf(0.76 + float(c.y) * 0.04, 0.72, 1.0)
+		for f in faces:
+			var d: Vector3i = f["dir"]
+			# Hidden-face culling: skip interior faces shared with an adjacent voxel block
+			if cells.has(c + d):
+				continue
+			if d.y == -1 and c.y == 0:
+				continue
+			var n: Vector3 = f["n"]
+			var sh: float = float(f["shade"]) * h_ao
+			if is_trunk and c.y == 0:
+				sh *= 0.82
+			var col := Color(base_col.r * sh, base_col.g * sh, base_col.b * sh, 1.0)
+			var pts: Array = f["v"]
+			var p0: Vector3 = center + (pts[0] as Vector3)
+			var p1: Vector3 = center + (pts[1] as Vector3)
+			var p2: Vector3 = center + (pts[2] as Vector3)
+			var p3: Vector3 = center + (pts[3] as Vector3)
+			_add_tri(st, p0, p1, p2, n, col, uv0, uv1, uv2)
+			_add_tri(st, p0, p2, p3, n, col, uv0, uv2, uv3)
 
 	st.index()
-	st.generate_normals()
 	return st.commit()
 
-func _add_tapered_limb(st: SurfaceTool, p0: Vector3, p1: Vector3, r0: float, r1: float, segs: int, col: Color) -> void:
-	var axis := (p1 - p0).normalized()
-	var ref := Vector3.UP if absf(axis.y) < 0.9 else Vector3.RIGHT
-	var u := axis.cross(ref).normalized()
-	var v := axis.cross(u).normalized()
-	var ring0: Array[Vector3] = []
-	var ring1: Array[Vector3] = []
-	for i in range(segs):
-		var a := float(i) / float(segs) * TAU
-		var dir := u * cos(a) + v * sin(a)
-		ring0.append(p0 + dir * r0)
-		ring1.append(p1 + dir * r1)
-	for i in range(segs):
-		var ni := (i + 1) % segs
-		var out := ((ring0[i] + ring0[ni]) * 0.5 - p0).normalized()
-		_add_tri_smooth(st, ring0[i], ring0[ni], ring1[ni], out, col, col, col)
-		_add_tri_smooth(st, ring0[i], ring1[ni], ring1[i], out, col, col, col)
+func _make_minecraft_oak_trunk() -> ArrayMesh:
+	var cells := {}
+	for iy in range(5):
+		cells[Vector3i(0, iy, 0)] = true
+	return _build_voxel_mesh(cells, 0.65, true)
 
-func _make_pine_canopy_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var tiers: Array[Dictionary] = [
-		{"y0": 1.65, "y1": 3.40, "r_bot": 1.72, "r_top": 0.44, "segs": 14, "rot": 0.0, "tint": 0.85},
-		{"y0": 2.75, "y1": 4.40, "r_bot": 1.40, "r_top": 0.34, "segs": 14, "rot": 0.22, "tint": 0.92},
-		{"y0": 3.75, "y1": 5.30, "r_bot": 1.05, "r_top": 0.22, "segs": 12, "rot": 0.44, "tint": 0.97},
-		{"y0": 4.65, "y1": 6.25, "r_bot": 0.66, "r_top": 0.0,  "segs": 12, "rot": 0.12, "tint": 1.00},
-	]
-	var col_under := Color(0.45, 0.52, 0.46)
+func _make_minecraft_oak_canopy() -> ArrayMesh:
+	var cells := {}
+	# Classic Minecraft Oak Tree blocky canopy: 5x5 -> 5x5 -> 3x3 -> + crown
+	for iy in [3, 4]:
+		for ix in range(-2, 3):
+			for iz in range(-2, 3):
+				if abs(ix) == 2 and abs(iz) == 2:
+					if iy == 3 and (ix * iz > 0):
+						continue
+					if iy == 4:
+						continue
+				if ix == 0 and iz == 0 and iy <= 4:
+					continue  # skip trunk core
+				cells[Vector3i(ix, iy, iz)] = true
+	for ix in range(-1, 2):
+		for iz in range(-1, 2):
+			if ix == 1 and iz == 1:
+				continue
+			cells[Vector3i(ix, 5, iz)] = true
+	for pos in [Vector3i(0, 6, 0), Vector3i(1, 6, 0), Vector3i(-1, 6, 0), Vector3i(0, 6, 1), Vector3i(0, 6, -1)]:
+		cells[pos] = true
+	return _build_voxel_mesh(cells, 0.65, false)
 
-	for tier in tiers:
-		var y0: float = tier["y0"]
-		var y1: float = tier["y1"]
-		var rb: float = tier["r_bot"]
-		var rt: float = tier["r_top"]
-		var segs: int = tier["segs"]
-		var rot: float = tier["rot"]
-		var tint: float = tier["tint"]
+func _make_minecraft_spruce_trunk() -> ArrayMesh:
+	var cells := {}
+	for iy in range(8):
+		cells[Vector3i(0, iy, 0)] = true
+	return _build_voxel_mesh(cells, 0.62, true)
 
-		var col_rim := Color(0.76 * tint, 0.84 * tint, 0.78 * tint)
-		var col_top := Color(0.96 * tint, 1.00 * tint, 0.94 * tint)
-
-		var bot_pts: Array[Vector3] = []
-		var top_pts: Array[Vector3] = []
-		for i in range(segs):
-			var a := rot + float(i) / float(segs) * TAU
-			var wave := 0.90 + 0.10 * cos(a * 7.0)
-			var droop := -0.06 * cos(a * 7.0)
-			bot_pts.append(Vector3(cos(a) * rb * wave, y0 + droop, sin(a) * rb * wave))
-			top_pts.append(Vector3(cos(a) * rt, y1, sin(a) * rt))
-
-		var bot_center := Vector3(0.0, y0 + 0.14, 0.0)
-		var apex := Vector3(0.0, y1, 0.0)
-		for i in range(segs):
-			var ni := (i + 1) % segs
-			var mid_out := Vector3((bot_pts[i].x + bot_pts[ni].x) * 0.5, 0.35, (bot_pts[i].z + bot_pts[ni].z) * 0.5).normalized()
-			if rt <= 0.01:
-				_add_tri_smooth(st, bot_pts[i], bot_pts[ni], apex, mid_out, col_rim, col_rim, col_top)
-			else:
-				_add_tri_smooth(st, bot_pts[i], bot_pts[ni], top_pts[ni], mid_out, col_rim, col_rim, col_top)
-				_add_tri_smooth(st, bot_pts[i], top_pts[ni], top_pts[i], mid_out, col_rim, col_top, col_top)
-			_add_tri_smooth(st, bot_pts[ni], bot_pts[i], bot_center, Vector3.DOWN, col_under, col_under, col_under)
-
-	st.index()
-	st.generate_normals()
-	return st.commit()
-
-func _make_oak_canopy_mesh() -> ArrayMesh:
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var lobes: Array[Dictionary] = [
-		{"pos": Vector3(0.0, 4.10, 0.0),    "scale": Vector3(1.55, 1.32, 1.55), "seed": 1.0},
-		{"pos": Vector3(0.92, 3.30, 0.36),  "scale": Vector3(1.18, 1.02, 1.18), "seed": 2.3},
-		{"pos": Vector3(-0.88, 3.38, 0.45), "scale": Vector3(1.15, 1.00, 1.15), "seed": 3.7},
-		{"pos": Vector3(-0.16, 3.45, -0.88),"scale": Vector3(1.20, 1.02, 1.15), "seed": 5.1},
-	]
-	for lobe in lobes:
-		_add_foliage_lobe(st, lobe["pos"], lobe["scale"], lobe["seed"])
-	st.index()
-	st.generate_normals()
-	return st.commit()
-
-func _add_foliage_lobe(st: SurfaceTool, center: Vector3, sc: Vector3, seed_val: float) -> void:
-	# 2-subdivision smooth geodesic octahedron (128 smooth triangles per foliage cluster)
-	var dirs: Array[Vector3] = [
-		Vector3(1, 0, 0), Vector3(-1, 0, 0),
-		Vector3(0, 1, 0), Vector3(0, -1, 0),
-		Vector3(0, 0, 1), Vector3(0, 0, -1),
-	]
-	var tris: Array[Vector3i] = [
-		Vector3i(0, 2, 4), Vector3i(4, 2, 1), Vector3i(1, 2, 5), Vector3i(5, 2, 0),
-		Vector3i(4, 3, 0), Vector3i(1, 3, 4), Vector3i(5, 3, 1), Vector3i(0, 3, 5),
-	]
-	for t in tris:
-		_subdivide_lobe(st, dirs[t.x], dirs[t.y], dirs[t.z], 2, center, sc, seed_val)
-
-func _subdivide_lobe(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, depth: int, center: Vector3, sc: Vector3, s: float) -> void:
-	if depth > 0:
-		var ab := (a + b).normalized()
-		var bc := (b + c).normalized()
-		var ca := (c + a).normalized()
-		_subdivide_lobe(st, a, ab, ca, depth - 1, center, sc, s)
-		_subdivide_lobe(st, ab, b, bc, depth - 1, center, sc, s)
-		_subdivide_lobe(st, ca, bc, c, depth - 1, center, sc, s)
-		_subdivide_lobe(st, ab, bc, ca, depth - 1, center, sc, s)
-		return
-	var p0 := _perturb_lobe(a, center, sc, s)
-	var p1 := _perturb_lobe(b, center, sc, s)
-	var p2 := _perturb_lobe(c, center, sc, s)
-	var out := ((p0 + p1 + p2) / 3.0 - center).normalized()
-	var c0 := _lobe_color(a)
-	var c1 := _lobe_color(b)
-	var c2 := _lobe_color(c)
-	_add_tri_smooth(st, p0, p1, p2, out, c0, c1, c2)
-
-func _lobe_color(dir: Vector3) -> Color:
-	var shade := clampf(0.62 + dir.y * 0.36, 0.42, 1.0)
-	return Color(shade, shade * 1.02, shade * 0.96)
-
-func _perturb_lobe(dir: Vector3, center: Vector3, sc: Vector3, s: float) -> Vector3:
-	var bump := 1.0 + 0.09 * sin(dir.x * 3.5 + s) * cos(dir.z * 3.7 - s) + 0.06 * sin(dir.y * 4.1 + s * 1.7)
-	return center + Vector3(dir.x * sc.x, dir.y * sc.y, dir.z * sc.z) * bump
+func _make_minecraft_spruce_canopy() -> ArrayMesh:
+	var cells := {}
+	# Classic Minecraft Spruce/Pine stepped voxel tiers from skirt up to tip
+	for ix in range(-2, 3):
+		for iz in range(-2, 3):
+			if abs(ix) == 2 and abs(iz) == 2:
+				continue
+			if ix == 0 and iz == 0:
+				continue
+			cells[Vector3i(ix, 3, iz)] = true
+	for ix in range(-1, 2):
+		for iz in range(-1, 2):
+			if ix == 0 and iz == 0:
+				continue
+			cells[Vector3i(ix, 4, iz)] = true
+	for ix in range(-2, 3):
+		for iz in range(-2, 3):
+			if abs(ix) + abs(iz) <= 2 and not (ix == 0 and iz == 0):
+				cells[Vector3i(ix, 5, iz)] = true
+	for pos in [Vector3i(1, 6, 0), Vector3i(-1, 6, 0), Vector3i(0, 6, 1), Vector3i(0, 6, -1)]:
+		cells[pos] = true
+	for ix in range(-1, 2):
+		for iz in range(-1, 2):
+			if ix == 0 and iz == 0:
+				continue
+			cells[Vector3i(ix, 7, iz)] = true
+	for pos in [Vector3i(0, 8, 0), Vector3i(1, 8, 0), Vector3i(-1, 8, 0), Vector3i(0, 8, 1), Vector3i(0, 8, -1), Vector3i(0, 9, 0)]:
+		cells[pos] = true
+	return _build_voxel_mesh(cells, 0.62, false)
 
 # ---------- streetlamps (populated ONCE, snapped every 52m) ----------
 
@@ -766,9 +732,9 @@ func _build_lamps() -> void:
 	mh.emission = Color(1.0, 0.72, 0.32)
 	mh.emission_energy_multiplier = 3.5
 
-	mm_pole = _multi(pole, LAMP_PAIR_SLOTS * 2, mp, false, false)
-	mm_arm = _multi(arm, LAMP_PAIR_SLOTS * 2, mp, false, false)
-	mm_head = _multi(head, LAMP_PAIR_SLOTS * 2, mh, false, false)
+	mm_pole = _multi(pole, LAMP_PAIR_SLOTS * 2, mp, false, false, L_WRAP, 340.0)
+	mm_arm = _multi(arm, LAMP_PAIR_SLOTS * 2, mp, false, false, L_WRAP, 340.0)
+	mm_head = _multi(head, LAMP_PAIR_SLOTS * 2, mh, false, false, L_WRAP, 340.0)
 
 	var basis_id := Basis.IDENTITY
 	for k in range(LAMP_PAIR_SLOTS):
