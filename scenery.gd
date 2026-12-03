@@ -66,35 +66,46 @@ var oak_viz_wz := PackedFloat32Array()
 
 
 var target_car: Node3D
+var built := false
+var trunk_mat: StandardMaterial3D
+var leaf_mat: StandardMaterial3D
 var _tree_aabb_z := 1e12
 
+static func make_noise_image(kind: int) -> Image:
+	# kind 0 = macro (soft large blobs), 1 = fine grain. Safe to call from a worker thread.
+	# The result is cached on disk, so every launch after the first one skips generation.
+	var path := "user://noise_v1_%d.png" % kind
+	if FileAccess.file_exists(path):
+		var cached := Image.load_from_file(path)
+		if cached != null and not cached.is_empty() and cached.get_width() == 256 and cached.get_height() == 256:
+			return cached
+	var fnl := FastNoiseLite.new()
+	if kind == 0:
+		fnl.seed = 4107
+		fnl.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
+		fnl.fractal_type = FastNoiseLite.FRACTAL_FBM
+		fnl.fractal_octaves = 3
+		fnl.frequency = 0.035
+	else:
+		fnl.seed = 9012
+		fnl.noise_type = FastNoiseLite.TYPE_VALUE
+		fnl.fractal_type = FastNoiseLite.FRACTAL_FBM
+		fnl.fractal_octaves = 2
+		fnl.frequency = 0.16
+	var img := fnl.get_seamless_image(256, 256)
+	img.save_png(path)
+	return img
+
+static func install_noise(macro: Image, fine: Image) -> void:
+	macro.generate_mipmaps()
+	fine.generate_mipmaps()
+	Engine.set_meta("_bcr_noise_macro", ImageTexture.create_from_image(macro))
+	Engine.set_meta("_bcr_noise_fine", ImageTexture.create_from_image(fine))
+
 static func ensure_noise_textures() -> Array:
-	if Engine.has_meta("_bcr_noise_macro") and Engine.has_meta("_bcr_noise_fine"):
-		return [Engine.get_meta("_bcr_noise_macro"), Engine.get_meta("_bcr_noise_fine")]
-
-	var fnl_macro := FastNoiseLite.new()
-	fnl_macro.seed = 4107
-	fnl_macro.noise_type = FastNoiseLite.TYPE_SIMPLEX_SMOOTH
-	fnl_macro.fractal_type = FastNoiseLite.FRACTAL_FBM
-	fnl_macro.fractal_octaves = 3
-	fnl_macro.frequency = 0.035
-	var img_macro := fnl_macro.get_seamless_image(256, 256)
-	img_macro.generate_mipmaps()
-	var tex_macro := ImageTexture.create_from_image(img_macro)
-
-	var fnl_fine := FastNoiseLite.new()
-	fnl_fine.seed = 9012
-	fnl_fine.noise_type = FastNoiseLite.TYPE_VALUE
-	fnl_fine.fractal_type = FastNoiseLite.FRACTAL_FBM
-	fnl_fine.fractal_octaves = 2
-	fnl_fine.frequency = 0.16
-	var img_fine := fnl_fine.get_seamless_image(256, 256)
-	img_fine.generate_mipmaps()
-	var tex_fine := ImageTexture.create_from_image(img_fine)
-
-	Engine.set_meta("_bcr_noise_macro", tex_macro)
-	Engine.set_meta("_bcr_noise_fine", tex_fine)
-	return [tex_macro, tex_fine]
+	if not (Engine.has_meta("_bcr_noise_macro") and Engine.has_meta("_bcr_noise_fine")):
+		install_noise(make_noise_image(0), make_noise_image(1))
+	return [Engine.get_meta("_bcr_noise_macro"), Engine.get_meta("_bcr_noise_fine")]
 
 func _ready() -> void:
 	process_physics_priority = 0
@@ -107,16 +118,33 @@ func _ready() -> void:
 	physics_root.name = "PhysicsRoot"
 	add_child(physics_root)
 
-	_build_ground_and_road()
-	_build_barriers()
-	_build_trees()
-	_build_lamps()
-	_build_static_road_and_walls()
+# The world is built in small steps by main.gd so the loading screen can show REAL progress.
+func build_steps() -> Array:
+	return [
+		["Shaping the road", 1.0, _build_ground_and_road],
+		["Placing barriers", 1.0, _build_barriers],
+		["Growing trees", 2.0, _build_trees_meshes],
+		["Planting the forest", 0.5, _build_trees_instances],
+		["Lighting the lamps", 0.4, _build_lamps],
+		["Laying collision", 0.3, _build_static_road_and_walls],
+		["Finishing the track", 0.1, _finish_build],
+	]
+
+func _finish_build() -> void:
+	built = true
 	update_physics(Vector3.ZERO)
 	update(Vector3.ZERO)
 
+func set_quality(level: int) -> void:
+	# LOW uses per-vertex lighting on trees (much cheaper on weak mobile GPUs)
+	var mode := BaseMaterial3D.SHADING_MODE_PER_VERTEX if level == 0 else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	if leaf_mat != null:
+		leaf_mat.shading_mode = mode
+	if trunk_mat != null:
+		trunk_mat.shading_mode = mode
+
 func _physics_process(_dt: float) -> void:
-	if target_car != null:
+	if built and target_car != null:
 		update_physics(target_car.global_position)
 
 # ---------- geometry helpers ----------
@@ -230,7 +258,9 @@ void fragment() {
     vec3 col = mix(paint, concrete, is_gutter);
     float jnt = 1.0 - smoothstep(0.0, 0.03, abs(fract(wpos.z / 1.5) - 0.5) * 1.5);
     col *= mix(1.0, 0.72, jnt * 0.6);
-    ALBEDO = col;
+    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
+    float cs_k = 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
+    ALBEDO = col * cs_k;
     ROUGHNESS = 0.76;
     SPECULAR = 0.30;
 }
@@ -249,7 +279,9 @@ void fragment() {
     float edge_fade = smoothstep(8.4, 7.15, abs(wpos.x));
     vec3 gravel = mix(vec3(0.32, 0.28, 0.23), vec3(0.46, 0.41, 0.34), n);
     vec3 grass_tint = vec3(0.25, 0.34, 0.11);
-    ALBEDO = mix(grass_tint, gravel, edge_fade);
+    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
+    float cs_k = 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
+    ALBEDO = mix(grass_tint, gravel, edge_fade) * cs_k;
     ROUGHNESS = 0.96;
     SPECULAR = 0.08;
 }
@@ -435,15 +467,12 @@ func _make_jersey_barrier_segment() -> ArrayMesh:
 
 # ---------- lush smooth trees + baked ground AO shadow discs ----------
 
-func _build_trees() -> void:
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 20261202
-
-	var trunk_mat := StandardMaterial3D.new()
+func _build_trees_meshes() -> void:
+	trunk_mat = StandardMaterial3D.new()
 	trunk_mat.vertex_color_use_as_albedo = true
 	trunk_mat.roughness = 0.94
 
-	var leaf_mat := StandardMaterial3D.new()
+	leaf_mat = StandardMaterial3D.new()
 	leaf_mat.vertex_color_use_as_albedo = true
 	leaf_mat.roughness = 0.88
 	leaf_mat.specular_mode = BaseMaterial3D.SPECULAR_SCHLICK_GGX
@@ -469,6 +498,11 @@ func _build_trees() -> void:
 	mm_oak_trunk = _multi(oak_trunk_mesh, OAK_SLOTS, trunk_mat, true, true)
 	mm_oak_leaf = _multi(oak_leaf_mesh, OAK_SLOTS, leaf_mat, true, true)
 	mm_oak_shadow = _multi(shadow_quad, OAK_SLOTS, shadow_mat, false, false)
+
+
+func _build_trees_instances() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 20261202
 
 	var pine_palette: Array[Color] = [
 		Color(0.22, 0.44, 0.22),
@@ -792,6 +826,8 @@ func update_physics(cp: Vector3) -> void:
 		wall_l_body.global_position.z = cz
 
 func update(cp: Vector3) -> void:
+	if not built:
+		return
 	var cz := cp.z
 	grass.global_position = Vector3(cp.x, -0.03, cz)
 	road.global_position = Vector3(0.0, 0.0, cz)

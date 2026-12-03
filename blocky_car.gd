@@ -69,18 +69,41 @@ func _init_mats() -> void:
     _add_mat("plate", Color(0.95, 0.95, 0.88), 0.0, 0.6)
     _add_mat("plate_text", Color(0.10, 0.10, 0.40), 0.0, 0.6, 0.0, 1.0, false)
 
-func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: String, rot_deg: Vector3 = Vector3.ZERO) -> MeshInstance3D:
-    var mi := MeshInstance3D.new()
+# Boxes are NOT separate nodes any more: they are collected per parent and merged into
+# one mesh with one surface per material (about 160 draw calls -> about 40).
+var batches := {}
+var batch_parents: Array = []
+
+func _box(parent: Node3D, pos: Vector3, size: Vector3, mat: String, rot_deg: Vector3 = Vector3.ZERO) -> void:
     var bm := BoxMesh.new()
     bm.size = size
-    bm.material = mats[mat]
-    mi.mesh = bm
-    mi.position = pos
-    mi.rotation_degrees = rot_deg
+    var xf := Transform3D(Basis.from_euler(Vector3(deg_to_rad(rot_deg.x), deg_to_rad(rot_deg.y), deg_to_rad(rot_deg.z))), pos)
+    if not batches.has(parent):
+        batches[parent] = {}
+        batch_parents.append(parent)
+    var per: Dictionary = batches[parent]
+    if not per.has(mat):
+        var st := SurfaceTool.new()
+        st.begin(Mesh.PRIMITIVE_TRIANGLES)
+        per[mat] = st
+    (per[mat] as SurfaceTool).append_from(bm, 0, xf)
     count += 1
-    mi.name = "Part%d" % count
-    parent.add_child(mi)
-    return mi
+
+func _flush() -> void:
+    for parent in batch_parents:
+        var p: Node3D = parent
+        var per: Dictionary = batches[p]
+        var mesh := ArrayMesh.new()
+        for key in per.keys():
+            var st: SurfaceTool = per[key]
+            st.set_material(mats[key])
+            st.commit(mesh)
+        var mi := MeshInstance3D.new()
+        mi.name = "MergedMesh"
+        mi.mesh = mesh
+        p.add_child(mi)
+    batches.clear()
+    batch_parents.clear()
 
 # ---------- build ----------
 
@@ -98,6 +121,7 @@ func build() -> Node3D:
         var tag: String = "L" if sx < 0.0 else "R"
         _wheel(r, "Wheel_F" + tag, Vector3(x, 0.38, -1.35))
         _wheel(r, "Wheel_R" + tag, Vector3(x, 0.38, 1.35))
+    _flush()
     return r
 
 func _body(r: Node3D) -> void:

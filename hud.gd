@@ -2,6 +2,7 @@ extends Control
 
 signal camera_drag(rel: Vector2)
 signal cycle_camera
+signal cycle_quality
 
 const SETTINGS := "user://settings.cfg"
 
@@ -26,6 +27,9 @@ var _last_size := Vector2(-1.0, -1.0)
 var vignette: GradientTexture2D
 var sb := StyleBoxFlat.new()
 var fps := 0
+var quality_label := ""
+var low_fx := false
+var _redraw_acc := 0.0
 var _fps_frames := 0
 var _fps_t0 := 0
 
@@ -70,7 +74,7 @@ func _layout() -> void:
     wheel_r = u * 1.05
     wheel_center = Vector2(m + wheel_r + 6.0, s.y - m - wheel_r)
     gauge_r = u * 0.8
-    rects["fps"] = Rect2((s.x - bw * 0.9) * 0.5, m, bw * 0.9, bh * 0.8)
+    rects["fps"] = Rect2((s.x - bw * 1.3) * 0.5, m, bw * 1.3, bh * 1.2)
     gauge_c = Vector2(m + gauge_r, m + gauge_r)
 
 func _toggle_steer() -> void:
@@ -109,7 +113,7 @@ func _input(e: InputEvent) -> void:
             wheel_last = a
 
 func _begin_touch(idx: int, pos: Vector2) -> void:
-    for k in ["cam", "steer", "flip", "reset"]:
+    for k in ["cam", "steer", "flip", "reset", "fps"]:
         if (rects[k] as Rect2).grow(6.0).has_point(pos):
             owned[idx] = "btn"
             if k == "cam":
@@ -118,6 +122,8 @@ func _begin_touch(idx: int, pos: Vector2) -> void:
                 _toggle_steer()
             elif k == "flip":
                 car.flip()
+            elif k == "fps":
+                cycle_quality.emit()
             else:
                 car.reset()
             return
@@ -171,7 +177,10 @@ func _process(dt: float) -> void:
     car.in_throttle = 1.0 if gas else 0.0
     car.in_brake = 1.0 if brk else 0.0
     car.in_steer = steer_axis
-    queue_redraw()
+    _redraw_acc += dt
+    if not low_fx or _redraw_acc >= 0.033:
+        _redraw_acc = 0.0
+        queue_redraw()
 
 # ---------- drawing ----------
 
@@ -225,13 +234,15 @@ func _draw_fps() -> void:
     sb.bg_color = Color(0.05, 0.04, 0.08, 0.5)
     sb.border_color = Color(1, 1, 1, 0.35)
     draw_style_box(sb, r)
-    var fs := 22
-    draw_string(ThemeDB.fallback_font, Vector2(r.position.x, r.get_center().y + fs * 0.36), "FPS " + str(fps), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, fs, col)
+    var font := ThemeDB.fallback_font
+    draw_string(font, Vector2(r.position.x, r.position.y + r.size.y * 0.52), "FPS " + str(fps), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 24, col)
+    draw_string(font, Vector2(r.position.x, r.position.y + r.size.y * 0.86), "GFX: " + quality_label + "  (tap)", HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 15, Color(1, 1, 1, 0.7))
 
 func _draw() -> void:
     _layout()
     var s := get_viewport_rect().size
-    draw_texture_rect(vignette, Rect2(Vector2.ZERO, s), false)
+    if not low_fx:
+        draw_texture_rect(vignette, Rect2(Vector2.ZERO, s), false)
     _draw_gauge()
 
     _pill(rects["cam"], "CAM: " + cam_name, false, 20)

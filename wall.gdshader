@@ -36,6 +36,10 @@ void fragment() {
     // Base ambient occlusion
     col *= mix(0.64, 1.0, smoothstep(0.0, 0.20, wpos.y));
 
+    // slow moving cloud shadows drifting over the world
+    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
+    col *= 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
+
     ALBEDO = col;
     ROUGHNESS = mix(0.88, 0.56, band * 0.5);
     SPECULAR = 0.25;

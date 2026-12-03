@@ -38,6 +38,9 @@ var impact := 0.0
 var scraping := false
 var sparks: CPUParticles3D
 var soft_tex: GradientTexture2D
+var head_lights: Array = []
+var blob: MeshInstance3D
+var warmup := false
 
 func _ready() -> void:
 	process_physics_priority = 10
@@ -62,6 +65,8 @@ func _ready() -> void:
 	flip_node.add_child(model_root)
 	_load_model()
 	_make_lights()
+	blob = _make_blob()
+	add_child(blob)
 	for x in [-0.75, 0.75]:
 		var p := _make_smoke(Vector3(x, 0.18, target_length * 0.34))
 		add_child(p)
@@ -237,6 +242,32 @@ func _make_lights() -> void:
 		l.light_energy = 6.0
 		l.light_color = Color(1.0, 0.95, 0.82)
 		add_child(l)
+		head_lights.append(l)
+
+# cheap fake shadow under the car, used when real sun shadows are off (LOW quality)
+func _make_blob() -> MeshInstance3D:
+	var m := MeshInstance3D.new()
+	var q := PlaneMesh.new()
+	q.size = Vector2(half_w * 2.0 + 1.0, half_l * 2.0 + 1.2)
+	var mat := StandardMaterial3D.new()
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	mat.albedo_texture = _soft()
+	mat.albedo_color = Color(0.0, 0.0, 0.0, 0.85)
+	m.mesh = q
+	m.material_override = mat
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	m.position = Vector3(0.0, 0.03, 0.0)
+	return m
+
+func set_quality(level: int) -> void:
+	for l in head_lights:
+		(l as SpotLight3D).visible = level >= 2
+	if blob != null:
+		blob.visible = level == 0
+	for p in smoke:
+		(p as CPUParticles3D).amount = 10 if level == 0 else 18
 
 func _soft() -> GradientTexture2D:
 	if soft_tex == null:
@@ -434,7 +465,7 @@ func _physics_process(dt: float) -> void:
 	var v_lat := vel.dot(new_basis.x)
 	var smoking := (absf(v_lat) > 5.0 and absf(speed) > 10.0) or (in_brake > 0.1 and speed > 22.0) or (in_throttle > 0.1 and speed > 1.0 and speed < 10.0)
 	for p in smoke:
-		p.emitting = smoking
+		p.emitting = smoking or warmup
 	if scraping:
 		sparks.global_position = spark_pos
-	sparks.emitting = scraping
+	sparks.emitting = scraping or warmup

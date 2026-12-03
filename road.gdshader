@@ -64,6 +64,10 @@ void fragment() {
     col = mix(col, line_white, clamp(dash, 0.0, 1.0) * wear);
     col = mix(col, line_amber, clamp(edge_line, 0.0, 1.0) * wear);
 
+    // slow moving cloud shadows drifting over the world
+    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
+    col *= 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
+
     ALBEDO = col;
     float paint_mask = max(dash, edge_line) * wear;
     ROUGHNESS = mix(mix(0.86, 0.46, track * 0.85), 0.52, paint_mask);
