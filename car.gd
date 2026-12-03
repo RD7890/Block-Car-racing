@@ -61,6 +61,7 @@ var blob: MeshInstance3D
 var warmup := false
 
 func _ready() -> void:
+	Engine.max_physics_steps_per_frame = 4
 	process_physics_priority = 10
 	motion_mode = CharacterBody3D.MOTION_MODE_GROUNDED
 	up_direction = Vector3.UP
@@ -605,12 +606,20 @@ func _physics_process(dt: float) -> void:
 					reset()
 					return
 			else:
-				# Slow bump / side brush: separate cleanly along normal with zero speed-locking!
+				# Slow bump / side brush: keep player rolling smoothly & free to steer around!
 				if tm != null:
 					tm.on_bump(obj, n_xz, false)
 				global_position += n_xz * 0.14
-				if rel_into > 0.0:
-					vel += n_xz * maxf(rel_into * 0.65, 2.8)
+				if absf(n_xz.x) >= 0.45:
+					# Side rub: preserve forward travel velocity and bounce laterally clear
+					vel.x += n_xz.x * maxf(rel_into * 0.55, 3.2)
+					if pre_vel.z < -2.0:
+						vel.z = minf(vel.z, pre_vel.z * 0.94)
+				else:
+					# Rear/front tap against moving AI car: match ~92% of AI speed instead of stopping to 0!
+					if n_xz.z > 0.35:
+						vel.z = minf(vel.z, ai_vel.z * 0.92)
+					vel += n_xz * maxf(rel_into * 0.35, 1.8)
 				impact = maxf(impact, clampf(rel_into / 18.0, 0.04, 0.25))
 				scraping = rel_into > 5.0
 				if scraping:

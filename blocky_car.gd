@@ -23,7 +23,7 @@ static func _noise_tex() -> ImageTexture:
 		rng.seed = 1337
 		for y in range(8):
 			for x in range(8):
-				var v: float = rng.randf_range(0.84, 1.0)
+				var v: float = rng.randf_range(0.94, 1.0)
 				img.set_pixel(x, y, Color(v, v, v, 1.0))
 		_shared_tex = ImageTexture.create_from_image(img)
 	return _shared_tex
@@ -90,7 +90,7 @@ func _init_colors() -> void:
 		"gold":       {"bucket": "metal", "col": Color(0.96, 0.76, 0.15)},
 		"marker":     {"bucket": "matte", "col": Color(1.0, 0.45, 0.0)},
 		"chrome":     {"bucket": "metal", "col": Color(0.86, 0.88, 0.92)},
-		"glass":      {"bucket": "glass", "col": Color(0.10, 0.22, 0.32, 0.45)},
+		"glass":      {"bucket": "glass", "col": Color(0.06, 0.14, 0.24, 0.72)},
 		"mirror":     {"bucket": "metal", "col": Color(0.55, 0.70, 0.85)},
 		"head":       {"bucket": "emit",  "col": Color(1.0, 0.98, 0.84)},
 		"drl":        {"bucket": "emit",  "col": Color(0.85, 0.96, 1.0)},

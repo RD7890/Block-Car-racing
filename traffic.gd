@@ -153,8 +153,8 @@ func reset_traffic(keep_popup: bool = false) -> void:
 		popup_timer = 0.0
 	for i in range(cars.size()):
 		var c := cars[i]
-		c["z"] = pz - 58.0 - float(i) * 34.0
-		c["base_speed"] = rng.randf_range(13.0, 28.0)
+		c["z"] = pz - 65.0 - float(i) * 34.0
+		c["base_speed"] = rng.randf_range(13.0, 26.0)
 		c["cur_speed"] = c["base_speed"]
 		c["scored"] = false
 		c["bump_cd"] = 0.0
@@ -185,9 +185,11 @@ func on_bump(obj: Object, push_dir: Vector3, is_high_speed: bool) -> void:
 	var c: Dictionary = cars[int(body_to_idx[id])]
 	c["bump_cd"] = 0.8
 	if not is_high_speed:
-		# Slow bump: nudge AI car smoothly ahead / away so cars never stick together
-		c["cur_speed"] = maxf(float(c["cur_speed"]), 16.0)
-		c["z"] -= maxf(0.0, -push_dir.z) * 0.25
+		# Slow bump: nudge AI car cleanly ahead so it never hovers on player bumper
+		c["cur_speed"] = clampf(float(c["cur_speed"]) + 3.5, 18.0, 28.0)
+		c["z"] -= 0.45
+		var body: AnimatableBody3D = c["body"]
+		body.global_position.z = float(c["z"])
 
 func _is_lane_safe(idx: int, cand_lane: int, z_pos: float, check_player: bool = false) -> bool:
 	if check_player and player_car != null:
@@ -346,8 +348,10 @@ func _physics_process(dt: float) -> void:
 						c["target_lane"] = cand
 						my_tgt = cand
 						break
-			if best_gap < 11.0:
-				cur_spd = move_toward(cur_spd, maxf(ahead_spd * 0.90, MIN_AI_SPEED), 14.0 * dt)
+			if best_gap < 6.5:
+				cur_spd = minf(cur_spd, maxf(ahead_spd - 1.5, MIN_AI_SPEED))
+			elif best_gap < 12.0:
+				cur_spd = move_toward(cur_spd, maxf(ahead_spd * 0.90, MIN_AI_SPEED), 16.0 * dt)
 			elif best_gap < 28.0:
 				cur_spd = move_toward(cur_spd, maxf(minf(base_spd, ahead_spd), MIN_AI_SPEED), 10.0 * dt)
 			else:
@@ -357,7 +361,10 @@ func _physics_process(dt: float) -> void:
 
 		cur_spd = maxf(cur_spd, MIN_AI_SPEED)
 		c["cur_speed"] = cur_spd
-		c["z"] = my_z - cur_spd * dt  # drives forward in -Z same direction as player!
+		var next_z := my_z - cur_spd * dt
+		if ahead_idx != -1 and cars[ahead_idx]["lane"] == my_lane and my_lane == my_tgt:
+			next_z = maxf(next_z, float(cars[ahead_idx]["z"]) + 6.0)
+		c["z"] = next_z  # drives forward in -Z same direction as player!
 
 		var target_x: float = LANE_X[my_tgt]
 		var dx_lane := target_x - float(c["x"])
@@ -380,15 +387,15 @@ func _physics_process(dt: float) -> void:
 		# Anti-stick safety: cleanly keep player box separated without locking to traffic
 		var adx := player_car.global_position.x - float(c["x"])
 		var adz := player_car.global_position.z - float(c["z"])
-		if absf(adx) < 1.94 and absf(adz) < 4.36:
-			var pen_x := 1.94 - absf(adx)
-			var pen_z := 4.36 - absf(adz)
+		if absf(adx) < 1.92 and absf(adz) < 4.32:
+			var pen_x := 1.92 - absf(adx)
+			var pen_z := 4.32 - absf(adz)
 			if pen_x < pen_z * 1.4:
 				var sx := 1.0 if adx >= 0.0 else -1.0
-				player_car.global_position.x = clampf(float(c["x"]) + sx * 1.98, -4.95, 4.95)
+				player_car.global_position.x = clampf(float(c["x"]) + sx * 1.96, -4.95, 4.95)
 			else:
 				var sz := 1.0 if adz >= 0.0 else -1.0
-				player_car.global_position.z = float(c["z"]) + sz * 4.40
+				player_car.global_position.z = float(c["z"]) + sz * 4.36
 
 		# Score overtake when player passes in front of this AI car (pz < ai_z - 3.8)
 		if not bool(c["scored"]) and pz < float(c["z"]) - 3.8:

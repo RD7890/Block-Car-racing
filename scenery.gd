@@ -149,12 +149,23 @@ func _finish_build() -> void:
 	update(Vector3.ZERO)
 
 func set_quality(level: int) -> void:
-	# LOW uses per-vertex lighting on trees (much cheaper on weak mobile GPUs)
-	var mode := BaseMaterial3D.SHADING_MODE_PER_VERTEX if level == 0 else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	# LOW & MEDIUM use fast per-vertex lighting and contact shadows for voxel trees
+	# (eliminates ~240 shadow-pass tree draws and diagonal asphalt shadow artifacts).
+	var per_vert := level <= 1
+	var mode := BaseMaterial3D.SHADING_MODE_PER_VERTEX if per_vert else BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	if leaf_mat != null:
 		leaf_mat.shading_mode = mode
 	if trunk_mat != null:
 		trunk_mat.shading_mode = mode
+	var tree_shadow := GeometryInstance3D.SHADOW_CASTING_SETTING_ON if level >= 2 else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if mm_pine_leaf != null:
+		mm_pine_leaf.cast_shadow = tree_shadow
+	if mm_oak_leaf != null:
+		mm_oak_leaf.cast_shadow = tree_shadow
+	var show_refs := level >= 1
+	for mm in [mm_eye_lane, mm_eye_edge, mm_bref_r, mm_bref_l]:
+		if mm != null:
+			(mm as MultiMeshInstance3D).visible = show_refs
 
 func _physics_process(_dt: float) -> void:
 	if built and target_car != null:
@@ -266,19 +277,15 @@ void vertex() {
 void fragment() {
     float n = texture(noise_macro, wpos.xz * 0.25).r * 0.6 + texture(noise_fine, wpos.xz * 1.2).r * 0.4;
     float stripe = smoothstep(0.47, 0.53, fract(wpos.z / 3.0));
-    vec3 red_p = vec3(0.84, 0.12, 0.11);
-    vec3 wht_p = vec3(0.94, 0.93, 0.90);
-    vec3 paint = mix(red_p, wht_p, stripe) * (0.86 + n * 0.20);
+    vec3 paint = mix(vec3(0.84, 0.12, 0.11), vec3(0.94, 0.93, 0.90), stripe) * (0.86 + n * 0.20);
     float is_gutter = 1.0 - smoothstep(5.60, 5.66, abs(wpos.x));
     vec3 concrete = mix(vec3(0.38, 0.37, 0.36), vec3(0.54, 0.52, 0.50), n);
     vec3 col = mix(paint, concrete, is_gutter);
     float jnt = 1.0 - smoothstep(0.0, 0.03, abs(fract(wpos.z / 1.5) - 0.5) * 1.5);
-    col *= mix(1.0, 0.72, jnt * 0.6);
-    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
-    float cs_k = 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
-    ALBEDO = col * cs_k;
+    col *= mix(1.0, 0.74, jnt * 0.6);
+    ALBEDO = col;
     ROUGHNESS = 0.76;
-    SPECULAR = 0.30;
+    SPECULAR = 0.28;
 }
 """)
 	curb_r = _mesh_node(_make_curb_mesh(false), curb_mat, false)
@@ -286,6 +293,7 @@ void fragment() {
 
 	var verge_mat := _inline_shader_mat("""
 shader_type spatial;
+render_mode specular_disabled;
 uniform sampler2D noise_macro : filter_linear_mipmap, repeat_enable;
 uniform sampler2D noise_fine : filter_linear_mipmap, repeat_enable;
 varying vec3 wpos;
@@ -295,11 +303,8 @@ void fragment() {
     float edge_fade = smoothstep(8.4, 7.15, abs(wpos.x));
     vec3 gravel = mix(vec3(0.32, 0.28, 0.23), vec3(0.46, 0.41, 0.34), n);
     vec3 grass_tint = vec3(0.25, 0.34, 0.11);
-    float cs_n = texture(noise_macro, wpos.xz * 0.0016 + vec2(TIME * 0.0042, TIME * 0.0021)).r;
-    float cs_k = 1.0 - 0.30 * smoothstep(0.50, 0.68, cs_n);
-    ALBEDO = mix(grass_tint, gravel, edge_fade) * cs_k;
+    ALBEDO = mix(grass_tint, gravel, edge_fade);
     ROUGHNESS = 0.96;
-    SPECULAR = 0.08;
 }
 """)
 	var verge_mesh := PlaneMesh.new()
