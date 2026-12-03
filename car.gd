@@ -262,6 +262,14 @@ func shift_down() -> void:
 		gear = -1
 		gear_changed.emit(gear)
 
+func set_gear(target_g: int) -> void:
+	var g: int = clampi(target_g, -1, 6)
+	if g == -1 and speed >= 4.0:
+		g = 0
+	if g != gear:
+		gear = g
+		gear_changed.emit(gear)
+
 func gear_label() -> String:
 	if gear == -1:
 		return "R"
@@ -523,14 +531,35 @@ func _physics_process(dt: float) -> void:
 				spark_pos = col.get_position()
 				spark_pos.y = clampf(spark_pos.y, 0.25, 0.75)
 		elif obj != null and obj.is_in_group("traffic"):
-			vel = vel * 0.28 + n_xz * maxf(into * 0.35, 5.5)
-			impact = 0.95
-			scraping = true
-			spark_pos = col.get_position()
-			spark_pos.y = clampf(spark_pos.y, 0.3, 0.9)
-			if _crash_cd <= 0.0:
-				_crash_cd = 1.2
-				crashed.emit()
+			var tm := get_tree().get_first_node_in_group("traffic_mgr")
+			var ai_vel: Vector3 = tm.get_car_velocity(obj) if tm != null else Vector3(0.0, 0.0, -16.0)
+			var rel_into := -(pre_vel - ai_vel).dot(n_xz)
+			if rel_into >= 14.0:
+				# High-speed crash (~50+ km/h impact delta): reset score & respawn car cleanly
+				if tm != null:
+					tm.on_bump(obj, n_xz, true)
+				impact = 1.0
+				scraping = true
+				spark_pos = col.get_position()
+				spark_pos.y = clampf(spark_pos.y, 0.3, 0.9)
+				if _crash_cd <= 0.0:
+					_crash_cd = 1.0
+					crashed.emit()
+					reset()
+					return
+			else:
+				# Slow bump / side rub: deflect smoothly without sticking or resetting!
+				if tm != null:
+					tm.on_bump(obj, n_xz, false)
+				global_position += n_xz * 0.08
+				vel.x += n_xz.x * maxf(absf(rel_into) * 0.45, 3.2)
+				if absf(n_xz.z) > 0.5:
+					vel.z = ai_vel.z
+				impact = maxf(impact, clampf(rel_into / 18.0, 0.04, 0.25))
+				scraping = rel_into > 4.0
+				if scraping:
+					spark_pos = col.get_position()
+					spark_pos.y = clampf(spark_pos.y, 0.3, 0.8)
 		elif obj != null and (obj.is_in_group("tree") or obj.is_in_group("lamp")):
 			if into > 0.5:
 				vel += n_xz * (into * 0.25)
